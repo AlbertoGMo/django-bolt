@@ -7,20 +7,24 @@
 //! This code runs on error paths only.
 
 use actix_web::http::StatusCode;
-use actix_web::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue};
+use actix_web::http::header::{
+    CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, SET_COOKIE,
+};
 use actix_web::{HttpRequest, HttpResponse};
 use ahash::AHashMap;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyTuple};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use bolt_core::cookies::format_cookie;
 use bolt_core::error::ErrorInfo;
 use bolt_core::middleware::client_ip;
 use bolt_core::request::PyRequest;
 use bolt_core::request_pipeline::insert_header_line;
+use bolt_core::response_meta::{CookieData, RawCookieTuple};
 use bolt_core::state::AppState;
 use bolt_core::type_coercion::string_map_to_py_dict;
 
@@ -157,6 +161,7 @@ pub async fn format_error_response(
 /// Build an `HttpResponse` from the parts of a formatter result.
 ///
 /// Python checks the result. A wrong one here sends the default response.
+/// The result is a 3-tuple without cookies, or a 4-tuple with them.
 fn formatted_response(
     _py: Python<'_>,
     result: &Bound<'_, PyAny>,
@@ -164,11 +169,27 @@ fn formatted_response(
     if result.is_none() {
         return Ok(None);
     }
-    let (status, headers, body): (u16, Vec<(String, String)>, Vec<u8>) = result.extract()?;
+    let tuple = result.cast::<PyTuple>()?;
+    let len = tuple.len();
+    if len != 3 && len != 4 {
+        return Err(PyValueError::new_err(
+            "error_formatter result must be a 3- or 4-tuple",
+        ));
+    }
+    let status: u16 = tuple.get_item(0)?.extract()?;
+    let headers: Vec<(String, String)> = tuple.get_item(1)?.extract()?;
+    let body: Vec<u8> = tuple.get_item(2)?.extract()?;
+    let cookies: Option<Vec<RawCookieTuple>> = if len == 4 {
+        tuple.get_item(3)?.extract()?
+    } else {
+        None
+    };
     let status = StatusCode::from_u16(status)
         .ok()
-        .filter(|status| status.is_client_error() || status.is_server_error())
-        .ok_or_else(|| PyValueError::new_err(format!("status {status} is not an error")))?;
+        .filter(|status| {
+            status.is_redirection() || status.is_client_error() || status.is_server_error()
+        })
+        .ok_or_else(|| PyValueError::new_err(format!("status {status} is not a 3xx, 4xx or 5xx")))?;
     let mut builder = HttpResponse::build(status);
     for (name, value) in headers {
         let name =
@@ -176,6 +197,11 @@ fn formatted_response(
         let value =
             HeaderValue::try_from(value).map_err(|err| PyValueError::new_err(err.to_string()))?;
         builder.append_header((name, value));
+    }
+    for cookie in cookies.unwrap_or_default() {
+        if let Some(value) = format_cookie(&CookieData::from_raw_tuple(cookie)) {
+            builder.append_header((SET_COOKIE, value));
+        }
     }
     Ok(Some(builder.body(body)))
 }

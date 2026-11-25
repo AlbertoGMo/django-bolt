@@ -409,11 +409,11 @@ Bolt adds `error.headers` to the response of the formatter. A header that the re
 
 An `HTTPException` with a typed `body` keeps its body. The route declares that body, so the formatter does not get the error.
 
-On the request of an error from the Rust core, `method`, `path`, `headers` and `get_full_path()` work. `query` is empty, so use `get_full_path()` to read the query string. The other request data is empty.
+On the request of an error from the Rust core, `method`, `path`, `headers`, `cookies` and `get_full_path()` work. `query` is empty, so use `get_full_path()` to read the query string. The body is empty, so `POST` form data is not there.
 
 The formatter runs only for an error, and only when the app has a formatter. A request that succeeds does not call Python. With a formatter, each error of the Rust core calls Python, also a 404 or a 429. A flood of these errors then competes for the GIL with the other requests.
 
-The formatter may be a sync callable or an async callable. The response of the formatter must have a status from 400 to 599. Each header name and value must be a `str`. The response cannot set cookies. When the formatter raises an exception or returns a response that is not valid, Bolt logs the error and sends the default response.
+The formatter may be a sync callable or an async callable. The response of the formatter must have a status from 300 to 599. Each header name and value must be a `str`. The formatter may set cookies; Bolt sends them. A 3xx response is for a redirect that middleware made, for example when `CommonMiddleware` appends a slash. When the formatter raises an exception or returns a response that is not valid, Bolt logs the error and sends the default response.
 
 Bolt logs each error that it answers with a 500 by default, also when the formatter gives another status. Bolt does not log an error that it answers with a 4xx by default, also when the formatter gives a 5xx. An `HTTPException` is a planned response, so Bolt does not log it.
 
@@ -426,6 +426,57 @@ A sync formatter runs on the thread of the request, also for an async handler. A
 With a formatter, Bolt does not send the Django debug page for a 500 error when `DEBUG=True`. Use `error.exception` to show the details.
 
 The formatter does not change a response that a handler or a middleware returns. It does not change the responses of a WebSocket handshake, an ASGI mount, an MCP mount, or a static file.
+
+### Error pages with Django middleware
+
+An error formatter can render a Django template. Use `render_error_template()` to run the Django middleware of an API around the template, as a normal Django view would:
+
+```python
+from django_bolt import BoltAPI
+from django_bolt.middleware import get_django_middleware_stack
+from django_bolt.shortcuts import render_error_template
+
+api = None  # assigned below; the formatter reads it at call time
+
+
+async def error_pages(error, request):
+    return await render_error_template(
+        request,
+        f"errors/{error.status}.html",
+        {"error": error},
+        error=error,
+        middleware=get_django_middleware_stack(api),
+    )
+
+
+api = BoltAPI(django_middleware=True, error_formatter=error_pages)
+```
+
+The formatter must be async, because the helper awaits the middleware. With an async formatter, Bolt already keeps the route off the sync and lane dispatch paths.
+
+`render_error_template()` renders the template with the same `HttpRequest` that the middleware changed. The page therefore has:
+
+- `request.session`, `request.user`, and `request._messages`
+- the `request`, `auth`, and `messages` context processors
+- `{% csrf_token %}` with the CSRF cookie
+- headers and cookies that middleware sets, for example `X-Frame-Options`, `Vary`, or a session cookie
+
+`middleware` can be:
+
+- a `DjangoMiddlewareStack` from `get_django_middleware_stack(api)`, to reuse the middleware of that API (recommended);
+- `True`, to use `settings.MIDDLEWARE`;
+- `False` or `None`, to render without middleware;
+- a list of middleware classes or dotted paths.
+
+The helper clones the stack before it binds the template view. The API's stack is already bound to its routes, so the error page never changes it or the requests in flight.
+
+The middleware runs a second time for an error that Python raised, because the route already ran it. Session, authentication and messages are safe to run again. A middleware with a side effect, such as an audit log or a request counter, sees the error request twice. Pass a shorter list, or `middleware=False`, to leave such middleware out. A 404 for an unknown route has not run the middleware before, so it needs this pass.
+
+If the middleware returns its own response, that response wins, as in Django. For example, `CsrfViewMiddleware` can answer a `POST` with a 403, and `CommonMiddleware` can redirect with a 301. The formatter may therefore return a 3xx status. When the template or the middleware raises an error, Bolt logs it and sends the default error response.
+
+An error page needs middleware for `user`, `messages`, `session` and `{% csrf_token %}`. Without middleware, Django's `auth` and `messages` context processors can raise, because their middleware did not set the request attributes.
+
+With more than one API, capture the stack of the API that configures `django_middleware`. `runbolt` and `mount()` share one formatter, and a core 404 or 401 does not name the API that would have served the path. Route-level Django middleware is not part of the API stack; add it to the list if the error page needs it.
 
 ### OpenAPI schema
 

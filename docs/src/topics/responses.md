@@ -122,6 +122,8 @@ async def account(request: Request):
     return render(request, "myapp/account.html")
 ```
 
+`render()` does not run Django middleware. To render an error page with the middleware of the API, see [Error pages with Django middleware](error-handling.md#error-pages-with-django-middleware).
+
 Use standard Django templates - nothing special required:
 
 ```html

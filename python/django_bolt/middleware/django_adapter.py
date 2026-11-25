@@ -843,11 +843,12 @@ class DjangoMiddlewareStack:
         """Run the complete Django stack in one request-owned sync context."""
         return await _run_request_affine(self._call, request)
 
-    async def _call(self, request: Request) -> Response:
+    async def _call(self, request: Request, django_request: HttpRequest | None = None) -> Response:
         """
         Process request through the Django middleware stack.
 
-        1. Convert the Bolt request to a Django request one time.
+        1. Convert the Bolt request to a Django request one time, unless the
+           caller already built it.
         2. Select the path:
            a. Hook and ``__call__`` middleware together: the compatibility chain.
            b. Hook middleware only: the request phase, the handler, the response phase.
@@ -857,7 +858,8 @@ class DjangoMiddlewareStack:
         3. Convert the Django response to a Bolt response one time.
         """
         # 1. Single Bolt→Django conversion
-        django_request = _to_django_request(request)
+        if django_request is None:
+            django_request = _to_django_request(request)
 
         # Mixed hook + call-only path: strict-order compatibility mode.
         if self._compatibility_chain is not None:
@@ -908,6 +910,47 @@ class DjangoMiddlewareStack:
         # No middleware classes configured in the stack.
         return await self.get_response(request)
 
+    async def run_with_view(self, request: Request, view: Callable[[HttpRequest], Any]) -> MiddlewareResponse:
+        """Run this stack around ``view(django_request)`` and return its response.
+
+        The view gets the same ``HttpRequest`` that the middleware changed, so
+        it sees the session, the user and the messages that middleware set. The
+        error-page helper uses this to render a template in a normal Django flow.
+
+        This method binds the stack's ``get_response``. Do not call it on a
+        stack that is serving another request; the error-page helper clones the
+        API stack and runs the clone.
+        """
+        django_request = _to_django_request(request)
+
+        async def terminal(_bolt_request):
+            result = view(django_request)
+            if isawaitable(result):
+                result = await result
+            return _to_django_response(result)
+
+        self._create_middleware_instance(terminal)
+
+        # process_view gets the view of the render, as Django gives it the
+        # route view. Keep the value that the route set, if any.
+        state = request.state
+        had_view_func = "_view_func" in state
+        previous_view_func = state.get("_view_func")
+        state["_view_func"] = view
+        try:
+            response = await self._call(request, django_request)
+        finally:
+            if had_view_func:
+                state["_view_func"] = previous_view_func
+            else:
+                state.pop("_view_func", None)
+
+        if isinstance(response, HttpResponse):
+            # The stack has no middleware, so _call returned the view's own
+            # response instead of a MiddlewareResponse.
+            return _to_bolt_response(response)
+        return response
+
     def __repr__(self) -> str:
         names = [cls.__name__ for cls in self.middleware_classes]
         return f"DjangoMiddlewareStack([{', '.join(names)}])"
@@ -940,8 +983,17 @@ def _to_django_request(request: Request) -> HttpRequest:
     # Django reads cookies as strings. A typed Cookie() parameter holds its
     # converted value in request.cookies, so use the strings as they arrived.
     # Note: When django_middleware is enabled, needs_cookies=True is set at registration
-    # time, ensuring Rust always parses and passes cookies to Python
-    django_request.COOKIES = request.raw_cookies
+    # time, ensuring Rust always parses and passes cookies to Python.
+    # A request that Rust built for an error has only the Cookie header, so
+    # parse it here. That lets session, auth and messages read a 404 or 401.
+    cookies = request.raw_cookies
+    if not cookies:
+        cookie_header = request.headers.get("cookie")
+        if cookie_header:
+            from django.http.cookie import parse_cookie
+
+            cookies = parse_cookie(cookie_header)
+    django_request.COOKIES = cookies
 
     # Query params - only create mutable QueryDict if we have params
     if request.query:

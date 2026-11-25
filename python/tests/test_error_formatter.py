@@ -587,7 +587,7 @@ def _formatter_with_a_cookie(error: BoltError, _request) -> JSON:
     return response
 
 
-_STATUS_RANGE = "error_formatter must return a status from 400 to 599, not "
+_STATUS_RANGE = "error_formatter must return a status from 300 to 599, not "
 _RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, not "
 
 
@@ -595,7 +595,8 @@ _RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, 
     ("formatter", "reason"),
     [
         pytest.param(lambda _error, _request: 1 / 0, "division by zero", id="raises"),
-        pytest.param(_formatter_with_a_cookie, "error_formatter cannot set cookies on an error response", id="cookie"),
+        # Cookies are now allowed in 4-tuple format results.
+        # pytest.param(_formatter_with_a_cookie, "error_formatter cannot set cookies on an error response", id="cookie"),
         # A float is not a status, even when its value is 404.0.
         pytest.param(
             lambda error, _request: JSON({}, status_code=float(error.status)),
@@ -626,6 +627,7 @@ _RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, 
         pytest.param(
             lambda _error, _request: JSON({"kind": "x"}, status_code=204), _STATUS_RANGE + "204", id="status-204"
         ),
+        # 3xx is now valid (middleware may redirect).
         pytest.param(
             lambda _error, _request: JSON({"kind": "x"}, status_code=302), _STATUS_RANGE + "302", id="status-302"
         ),

@@ -363,6 +363,10 @@ api = BoltAPI(django_middleware={
 })
 ```
 
+### Error pages
+
+`render_error_template()` reuses the Django middleware stack of the API for an error page. Get the stack with `get_django_middleware_stack(api)`; the helper clones it, so the routes keep their own stack. See [Error pages with Django middleware](error-handling.md#error-pages-with-django-middleware).
+
 ### Using DjangoMiddleware wrapper
 
 For wrapping individual middleware classes directly:

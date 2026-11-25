@@ -124,8 +124,27 @@ def get_django_middleware_setting() -> list[str]:
         return []
 
 
+def get_django_middleware_stack(api: Any) -> DjangoMiddlewareStack | None:
+    """Return the API-level Django middleware stack of an API, or None.
+
+    This is the stack that ``BoltAPI(django_middleware=...)`` built. It is not
+    bound to a request. Pass it to ``render_error_template()``, which clones it
+    and binds the clone to the template view. Do not call it directly for an
+    error page: the API stack is already bound to the route chain.
+    """
+    return next(
+        (
+            spec
+            for spec in getattr(api, "_middleware", ())
+            if isinstance(spec, DjangoMiddlewareStack)
+        ),
+        None,
+    )
+
+
 __all__ = [
     "load_django_middleware",
     "get_django_middleware_setting",
+    "get_django_middleware_stack",
     "DEFAULT_EXCLUDED_MIDDLEWARE",
 ]

@@ -462,7 +462,12 @@ async def _wire_error_parts_async(parts: Any) -> ResponseWireV1:
     return _wire_from_error_parts(*(await parts))
 
 
-def _wire_from_error_parts(status: int, headers: list[tuple[str, str]], body: bytes) -> ResponseWireV1:
+def _wire_from_error_parts(
+    status: int,
+    headers: list[tuple[str, str]],
+    body: bytes,
+    cookies: list[tuple] | None = None,
+) -> ResponseWireV1:
     """Convert error-handler parts into ResponseWireV1."""
 
     # Each error handler sets a content-type, and then Rust does not read the
@@ -480,7 +485,7 @@ def _wire_from_error_parts(status: int, headers: list[tuple[str, str]], body: by
         _infer_wire_response_type(custom_content_type) if custom_content_type else "octetstream",  # pragma: no mutate
         custom_content_type,
         custom_headers or None,
-        None,
+        cookies or None,
     )
     return int(status), meta, _BODY_BYTES, body
 

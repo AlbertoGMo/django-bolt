@@ -471,9 +471,14 @@ class BoltError(msgspec.Struct, frozen=True, kw_only=True):
 
 ErrorFormatter = Callable[[BoltError, Any], Any]
 
+# A cookie as Rust serializes it from ResponseMeta:
+# (name, value, path, max_age, expires, domain, secure, httponly, samesite)
+CookieTuple = tuple[str, str, str, int | None, str | None, str | None, bool, bool, str | None]
+
 # The result of a formatter pipeline step: the response parts, None for the
-# default response, or a coroutine that yields one of those.
-ErrorFormatResult = tuple[int, list[tuple[str, str]], bytes] | None
+# default response, or a coroutine that yields one of those. The cookie list
+# is None when the response sets no cookie.
+ErrorFormatResult = tuple[int, list[tuple[str, str]], bytes, list[CookieTuple] | None] | None
 
 
 def is_async_formatter(formatter: ErrorFormatter) -> bool:
@@ -613,10 +618,14 @@ def bolt_error_from_exception(exc: BaseException, debug: bool | None = None) -> 
     return BoltError(status=422, kind="validation", detail=_VALIDATION_DETAIL, errors=errors, exception=exc)
 
 
-def _response_parts(response: Any, error: BoltError) -> tuple[int, list[tuple[str, str]], bytes]:
-    """Convert the result of a formatter to (status, headers, body).
+def _response_parts(
+    response: Any, error: BoltError
+) -> tuple[int, list[tuple[str, str]], bytes, list[CookieTuple] | None]:
+    """Convert the result of a formatter to (status, headers, body, cookies).
 
     The headers of the error follow, unless the response sets the same header.
+    A redirect is the response of middleware, so the error headers do not
+    follow it.
     """
     if isinstance(response, JSON):
         content_type, body = "application/json", response.to_bytes()
@@ -628,12 +637,17 @@ def _response_parts(response: Any, error: BoltError) -> tuple[int, list[tuple[st
         content_type, body = response.media_type, _render_response_body(response.content, response.media_type)
     else:
         raise TypeError(f"error_formatter must return Response, JSON, PlainText or HTML, not {type(response).__name__}")
-    if getattr(response, "_cookies", None):
-        raise TypeError("error_formatter cannot set cookies on an error response")
     status = response.status_code
-    # A status out of this range can have no body, or it is not an error. An IntEnum such as HTTPStatus is an int.
-    if not isinstance(status, int) or isinstance(status, bool) or not 400 <= status <= 599:
-        raise TypeError(f"error_formatter must return a status from 400 to 599, not {status!r}")
+    # 3xx lets middleware redirect an error page, as a normal Django view can
+    # redirect. 1xx and 2xx can have no body or are not an error. An IntEnum
+    # such as HTTPStatus is an int.
+    if not isinstance(status, int) or isinstance(status, bool) or not 300 <= status <= 599:
+        raise TypeError(f"error_formatter must return a status from 300 to 599, not {status!r}")
+
+    cookies = None
+    response_cookies = getattr(response, "_cookies", None)
+    if response_cookies:
+        cookies = [cookie.to_raw_tuple() for cookie in response_cookies]
 
     headers = [("content-type", content_type)]
     names = {"content-type"}
@@ -643,12 +657,13 @@ def _response_parts(response: Any, error: BoltError) -> tuple[int, list[tuple[st
         else:
             headers.append((name, value))
             names.add(name.lower())
-    for name, value in error.headers.items():
-        if name.lower() not in names:
-            headers.append((name, value))
+    if not 300 <= status < 400:
+        for name, value in error.headers.items():
+            if name.lower() not in names:
+                headers.append((name, value))
     for name, value in headers:
         _check_header(name, value)
-    return int(status), headers, body
+    return int(status), headers, body, cookies
 
 
 def _check_header(name: Any, value: Any) -> None:
@@ -660,7 +675,7 @@ def _check_header(name: Any, value: Any) -> None:
 
 
 def _format_formatter_result(result: Any, error: BoltError) -> ErrorFormatResult:
-    """Convert a formatter result to (status, headers, body), and log a failure.
+    """Convert a formatter result to (status, headers, body, cookies), and log a failure.
 
     None means the formatter failed. Then the caller sends the default error
     response.
@@ -693,7 +708,7 @@ async def _format_formatter_result_async(result: Any, error: BoltError) -> Error
 def render_error(
     formatter: ErrorFormatter, error: BoltError, request: Any
 ) -> ErrorFormatResult | Coroutine[Any, Any, ErrorFormatResult]:
-    """Call the formatter and convert its result to (status, headers, body).
+    """Call the formatter and convert its result to (status, headers, body, cookies).
 
     A formatter that fails is logged, and the result is None. Then the caller
     sends the default error response. An async formatter returns a coroutine
