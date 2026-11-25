@@ -7,12 +7,21 @@ exceptions). Each test checks the HTTP response that a client gets.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import logging
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Annotated
 from uuid import UUID
 
+import httpx
 import msgspec
 import pytest
 from bolt_mcp import MCP, mount_mcp
@@ -967,11 +976,249 @@ async def _async_formatter(error: BoltError, request) -> JSON:
     return JSON({}, status_code=error.status)
 
 
-@pytest.mark.parametrize("formatter", [_async_formatter, _AsyncFormatter()], ids=["function", "instance"])
-def test_error_formatter_must_not_be_async(formatter):
-    """Rust calls the formatter on an error path that cannot await."""
-    with pytest.raises(TypeError, match="error_formatter"):
-        BoltAPI(error_formatter=formatter)
+def test_error_formatter_may_be_sync_or_async():
+    """A formatter may be a sync or an async callable, or a partial of one."""
+    for formatter, is_async in [
+        (None, False),
+        (_record, False),
+        (_async_formatter, True),
+        (_AsyncFormatter(), True),
+        (functools.partial(_record), False),
+        (functools.partial(_async_formatter), True),
+        (functools.partial(_AsyncFormatter()), True),
+    ]:
+        assert BoltAPI(error_formatter=formatter)._error_formatter_is_async is is_async
+
+
+async def _async_record(error: BoltError, request) -> JSON:
+    """The async form of ``_record``."""
+    await asyncio.sleep(0)
+    return _record(error, request)
+
+
+@pytest.fixture
+def async_recorded():
+    with TestClient(_routes(BoltAPI(error_formatter=_async_record))) as client:
+        yield client
+
+
+# --- Errors that the Rust core builds with an async formatter ---------------
+
+
+def test_async_formatter_formats_a_rust_404(async_recorded):
+    response = async_recorded.get("/nowhere")
+    assert response.status_code == 404
+    data = response.json()
+    assert (data["kind"], data["detail"], data["path"]) == ("not_found", "Not Found", "/nowhere")
+
+
+def test_async_formatter_formats_a_422_with_structured_errors(async_recorded):
+    response = async_recorded.get("/search?limit=abc")
+    assert response.status_code == 422
+    [error] = response.json()["errors"]
+    assert error["loc"] == ["query", "limit"]
+
+
+def test_async_formatter_formats_a_guard_401_and_keeps_its_challenge(async_recorded):
+    response = async_recorded.get("/private")
+    assert response.status_code == 401
+    data = response.json()
+    assert data["kind"] == "not_authenticated"
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_async_formatter_formats_a_429_and_keeps_retry_after(async_recorded):
+    assert async_recorded.get("/limited").status_code == 200
+    response = async_recorded.get("/limited")
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "1"
+    assert response.headers["x-ratelimit-limit"] == "1"
+
+
+# --- Errors that Python builds with an async formatter ----------------------
+
+
+def test_async_formatter_formats_an_http_exception(async_recorded):
+    response = async_recorded.get("/conflict")
+    assert response.status_code == 409
+    data = response.json()
+    assert (data["kind"], data["detail"]) == ("conflict", "Already exists")
+    assert data["extra"] == {"id": 3}
+    assert response.headers["x-reason"] == "dup"
+
+
+@pytest.mark.parametrize("path", ["/crash", "/crash-sync"])
+def test_async_formatter_formats_an_unhandled_exception(async_recorded, path):
+    response = async_recorded.get(path)
+    assert response.status_code == 500
+    assert response.json()["exception"] == "RuntimeError"
+
+
+def test_typed_http_exception_body_skips_the_formatter_when_it_is_async():
+    """A typed body is the response that the handler chose, and its route declares it."""
+    api = BoltAPI(error_formatter=_async_formatter)
+
+    @api.get("/typed", response_model={409: Conflict})
+    async def typed():
+        raise HTTPException(409, body=Conflict(code="dup"))
+
+    with TestClient(api) as client:
+        response = client.get("/typed")
+
+    assert response.status_code == 409
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"code": "dup"}
+
+
+async def _async_raising_formatter(_error: BoltError, _request) -> JSON:
+    raise RuntimeError("boom")
+
+
+async def _async_wrong_type_formatter(_error: BoltError, _request) -> JSON:
+    return {"not": "a response"}
+
+
+@pytest.mark.parametrize(
+    ("formatter", "reason"),
+    [
+        pytest.param(_async_raising_formatter, "boom", id="raises"),
+        pytest.param(_async_wrong_type_formatter, _RETURN_TYPES + "dict", id="wrong-type"),
+    ],
+)
+def test_async_formatter_that_fails_logs_and_sends_the_default_error(formatter, reason, caplog):
+    with (
+        caplog.at_level(logging.ERROR, logger="django_bolt.error_handlers"),
+        TestClient(_routes(BoltAPI(error_formatter=formatter))) as client,
+    ):
+        response = client.get("/nowhere")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+    failures = [record for record in caplog.records if "error_formatter failed" in record.getMessage()]
+    assert [record.getMessage() for record in failures] == [
+        "error_formatter failed for a 404 not_found error. Bolt sends the default response."
+    ]
+    assert str(failures[0].exc_info[1]) == reason
+
+
+# --- The event loop of the worker stays live --------------------------------
+
+
+async def _ticking_formatter(error: BoltError, request) -> JSON:
+    """Wait for a task that the loop of the worker must run while this formatter awaits."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    async def tick():
+        for _ in range(3):
+            await asyncio.sleep(0)
+        done.set_result(None)
+
+    loop.create_task(tick())
+    await done
+    return _record(error, request)
+
+
+def test_async_formatter_event_loop_stays_live():
+    """The worker pumps its event loop while Rust awaits the async formatter.
+
+    A GIL held across the await, or a loop that blocks the worker, would never
+    run the tick task, and the request would not finish.
+    """
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        with TestClient(_routes(BoltAPI(error_formatter=_ticking_formatter))) as client:
+            future = executor.submit(client.get, "/nowhere")
+            try:
+                response = future.result(timeout=30)
+            except FuturesTimeoutError:
+                pytest.fail("the event loop of the worker stopped while the async formatter awaited")
+    finally:
+        executor.shutdown(wait=False)
+
+    assert response.status_code == 404
+    data = response.json()
+    assert (data["kind"], data["detail"]) == ("not_found", "Not Found")
+
+
+# --- An async formatter that awaits the network ------------------------------
+
+
+@contextmanager
+def _page_server():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"<html><body>oops</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/page"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _fetching_formatter(url: str):
+    async def formatter(error: BoltError, _request) -> HTML:
+        """Fetch an error page from the network, as a real async formatter does."""
+        async with httpx.AsyncClient() as http:
+            page = await http.get(url)
+        return HTML(page.text, status_code=error.status)
+
+    return formatter
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="WorkerLoop does not watch file descriptors on Windows")
+def test_async_formatter_can_await_the_network():
+    """On Unix, the loop of the worker watches file descriptors. A connect then works.
+
+    On Windows, a network await inside the loop of the worker cannot complete.
+    The other async tests cover the await itself.
+    """
+    with _page_server() as url, TestClient(_routes(BoltAPI(error_formatter=_fetching_formatter(url)))) as client:
+        response = client.get("/nowhere")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert b"oops" in response.content
+
+
+# --- Dispatch and mount flags ------------------------------------------------
+
+
+def test_an_async_formatter_disables_the_sync_dispatch():
+    def build(formatter):
+        api = BoltAPI(error_formatter=formatter)
+
+        @api.get("/plain")
+        def plain() -> dict:
+            return {}
+
+        return api
+
+    assert [meta["can_sync_dispatch"] for meta in build(_record)._handler_middleware.values()] == [True]
+    assert [meta["can_sync_dispatch"] for meta in build(_async_record)._handler_middleware.values()] == [False]
+
+
+def _api_with_sync_crash(path: str, formatter=None) -> BoltAPI:
+    api = BoltAPI(error_formatter=formatter)
+
+    @api.get(path)
+    def view() -> dict:
+        raise RuntimeError("boom")
+
+    return api
 
 
 # --- runbolt merges the APIs of a project -----------------------------------
@@ -1048,3 +1295,32 @@ def test_merge_rejects_two_different_formatters():
                 ("b.api", _api_with_route("/b", _record)),
             ]
         )
+
+
+def test_mount_with_an_async_formatter_formats_the_errors_of_both_apis():
+    parent = _api_with_route("/a")
+    parent.mount("/v2", _api_with_sync_crash("/b", _async_record))
+
+    with TestClient(parent) as client:
+        miss = client.get("/nowhere")
+        crash = client.get("/v2/b")
+
+    assert miss.status_code == 404
+    assert miss.json()["kind"] == "not_found"
+    assert crash.status_code == 500
+    assert crash.json()["exception"] == "RuntimeError"
+
+
+def test_merge_with_an_async_formatter_formats_sync_route_errors():
+    merged = Command().merge_apis(
+        [("a.api", _api_with_route("/a", _async_record)), ("b.api", _api_with_sync_crash("/b"))]
+    )
+
+    with TestClient(merged) as client:
+        miss = client.get("/nowhere")
+        crash = client.get("/b")
+
+    assert miss.status_code == 404
+    assert miss.json()["kind"] == "not_found"
+    assert crash.status_code == 500
+    assert crash.json()["exception"] == "RuntimeError"

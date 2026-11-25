@@ -413,7 +413,7 @@ On the request of an error from the Rust core, `method`, `path`, `headers` and `
 
 The formatter runs only for an error, and only when the app has a formatter. A request that succeeds does not call Python. With a formatter, each error of the Rust core calls Python, also a 404 or a 429. A flood of these errors then competes for the GIL with the other requests.
 
-The formatter must be a sync callable. Bolt raises `TypeError` for an async one. The response of the formatter must have a status from 400 to 599. Each header name and value must be a `str`. The response cannot set cookies. When the formatter raises an exception or returns a response that is not valid, Bolt logs the error and sends the default response.
+The formatter may be a sync callable or an async callable. The response of the formatter must have a status from 400 to 599. Each header name and value must be a `str`. The response cannot set cookies. When the formatter raises an exception or returns a response that is not valid, Bolt logs the error and sends the default response.
 
 Bolt logs each error that it answers with a 500 by default, also when the formatter gives another status. Bolt does not log an error that it answers with a 4xx by default, also when the formatter gives a 5xx. An `HTTPException` is a planned response, so Bolt does not log it.
 
@@ -421,7 +421,7 @@ With more than one API in a project, `runbolt` uses one formatter for all of the
 
 `mount()` follows the same rule. The parent API takes the formatter of the mounted API. Two different formatters raise `ValueError`.
 
-The formatter runs on the thread of the request, also for an async handler. Keep it fast. Do not use the database or the network in it.
+A sync formatter runs on the thread of the request, also for an async handler. An async formatter awaits on the event loop of the worker. There it can await the network, for example with `httpx.AsyncClient`. Keep each formatter fast. A flood of errors still competes for the GIL with the other requests.
 
 With a formatter, Bolt does not send the Django debug page for a 500 error when `DEBUG=True`. Use `error.exception` to show the details.
 

@@ -773,7 +773,7 @@ pub async fn handle_request<const ACCESS_LOG: bool>(
     if response.status().as_u16() < 400 {
         return response;
     }
-    crate::error_formatter::format_error_response(response, &error_req, &error_state)
+    crate::error_formatter::format_error_response(response, &error_req, &error_state).await
 }
 
 /// The error formatter does not change the responses of an MCP or an ASGI mount.

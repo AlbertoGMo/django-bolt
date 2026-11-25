@@ -31,6 +31,7 @@ from django_bolt.api import (
     serve_with_lifespan,
 )
 from django_bolt.concurrency import close_connections_and_pools
+from django_bolt.error_handlers import is_async_formatter
 from django_bolt.workers import MIB, WorkerSupervisor
 
 try:
@@ -1478,6 +1479,16 @@ class Command(BaseCommand):
                 "The APIs set different error_formatter values. Set the same error_formatter on each API, or on one."
             )
         merged._error_formatter = formatters[0] if formatters else None
+        merged._error_formatter_is_async = merged._error_formatter is not None and is_async_formatter(
+            merged._error_formatter
+        )
+        if merged._error_formatter_is_async:
+            # The middleware metadata comes from the source APIs. An async
+            # formatter awaits in _dispatch, so no route may use the sync
+            # dispatch or a request lane.
+            for middleware_meta in merged._handler_middleware.values():
+                middleware_meta["can_sync_dispatch"] = False
+                middleware_meta["can_lane_dispatch"] = False
 
         # Update next handler ID
         merged._next_handler_id = next_handler_id
