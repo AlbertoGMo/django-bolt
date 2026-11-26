@@ -1477,7 +1477,7 @@ class BoltAPI:
                         raise ValueError(f"View class {view_cls.__name__} does not implement method '{method}'")
 
             # Class attribute is the middle layer: decorator kwarg > class > API.
-            merged_include_in_schema = _layer(include_in_schema, view_cls.include_in_schema)
+            base_include_in_schema = _layer(include_in_schema, view_cls.include_in_schema)
 
             # Register each method
             for method in methods_to_register:
@@ -1485,6 +1485,13 @@ class BoltAPI:
 
                 # Create handler using as_view()
                 handler = view_cls.as_view(method)
+
+                # Handler overrides class. The decorator kwarg overrides both.
+                merged_include_in_schema = include_in_schema
+                if merged_include_in_schema is None:
+                    merged_include_in_schema = getattr(handler, "include_in_schema", None)
+                if merged_include_in_schema is None:
+                    merged_include_in_schema = view_cls.include_in_schema
 
                 # Merge guards: route-level overrides class-level
                 merged_guards = guards
@@ -1537,7 +1544,7 @@ class BoltAPI:
                 base_path=None,
                 lookup_field=None,
                 base_name=None,
-                include_in_schema=merged_include_in_schema,
+                include_in_schema=base_include_in_schema,
             )
 
             return view_cls
@@ -1635,8 +1642,9 @@ class BoltAPI:
             # the class-name fallback are used verbatim.
             vs_base = name if name is not None else viewset_cls.__name__
 
-            # Class attribute is the middle layer: decorator kwarg > class > API.
-            merged_include_in_schema = _layer(include_in_schema, viewset_cls.include_in_schema)
+            # Class attribute is the base for custom actions. Standard CRUD
+            # actions can override it on the method itself.
+            base_include_in_schema = _layer(include_in_schema, viewset_cls.include_in_schema)
 
             # Define standard action mappings with HTTP-compliant status codes
             # Format: action_name: (method, path, default_status_code)
@@ -1665,6 +1673,15 @@ class BoltAPI:
 
                 # Use action name (e.g., "list") not HTTP method name (e.g., "get")
                 handler = viewset_cls.as_view(http_method.lower(), action=action_name, **view_kwargs)
+
+                # Handler overrides class. The decorator kwarg overrides both.
+                merged_include_in_schema = include_in_schema
+                if merged_include_in_schema is None:
+                    merged_include_in_schema = getattr(action_method, "include_in_schema", None)
+                if merged_include_in_schema is None:
+                    merged_include_in_schema = getattr(handler, "include_in_schema", None)
+                if merged_include_in_schema is None:
+                    merged_include_in_schema = viewset_cls.include_in_schema
 
                 # Merge guards and auth
                 merged_guards = guards
@@ -1753,7 +1770,7 @@ class BoltAPI:
                 viewset_cls,
                 base_path=path,
                 lookup_field=actual_lookup_field,
-                include_in_schema=merged_include_in_schema,
+                include_in_schema=base_include_in_schema,
                 deprecated=deprecated,
                 base_name=vs_base,
                 base_name_explicit=name is not None,
@@ -1964,7 +1981,9 @@ class BoltAPI:
                         tags=attr.tags if attr.tags is not None else tags,
                         summary=attr.summary,
                         description=attr.description,
-                        include_in_schema=include_in_schema,
+                        include_in_schema=(
+                            attr.include_in_schema if attr.include_in_schema is not None else include_in_schema
+                        ),
                         deprecated=attr.deprecated or deprecated,
                     )
                     decorator(custom_action_handler)

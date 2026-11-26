@@ -97,8 +97,6 @@ def expand_api_view(
             if method not in available:
                 raise ValueError(f"View class {view_cls.__name__} does not implement method '{method}'")
 
-    # Class attribute is the middle layer: decorator kwarg > class > API.
-    merged_include_in_schema = _layer(include_in_schema, view_cls.include_in_schema)
     merged_tags = _router_tags if tags is None and _router_tags is not None else tags
 
     # Register each method
@@ -108,6 +106,13 @@ def expand_api_view(
 
         # Create handler using as_view()
         handler = view_cls.as_view(method)
+
+        # Handler overrides class. The decorator kwarg overrides both.
+        merged_include_in_schema = _first_not_none(
+            include_in_schema,
+            getattr(handler, "include_in_schema", None),
+            view_cls.include_in_schema,
+        )
 
         # Merge guards: route-level overrides class-level
         merged_guards = _merged_guards(guards, handler, _router_guards)
@@ -193,8 +198,9 @@ def expand_viewset(
     # the class-name fallback are used verbatim.
     vs_base = name if name is not None else viewset_cls.__name__
 
-    # Class attribute is the middle layer: decorator kwarg > class > API.
-    merged_include_in_schema = _layer(include_in_schema, viewset_cls.include_in_schema)
+    # Class attribute is the base for custom actions. Standard CRUD actions
+    # can override it on the method itself.
+    base_include_in_schema = _layer(include_in_schema, viewset_cls.include_in_schema)
     merged_tags = tags if tags is not None else _router_tags
 
     routes: list[ClassRoute] = []
@@ -224,6 +230,14 @@ def expand_viewset(
 
         # Use action name (e.g., "list") not HTTP method name (e.g., "get")
         handler = viewset_cls.as_view(http_method.lower(), action=action_name)
+
+        # Handler overrides class. The decorator kwarg overrides both.
+        merged_include_in_schema = _first_not_none(
+            include_in_schema,
+            getattr(action_method, "include_in_schema", None),
+            getattr(handler, "include_in_schema", None),
+            viewset_cls.include_in_schema,
+        )
 
         # Merge guards and auth
         merged_guards = _merged_guards(guards, handler, _router_guards)
@@ -267,11 +281,7 @@ def expand_viewset(
         )
 
         # Apply pagination decorator for list actions when  handler is not paginated and pagination class is configured
-        if (
-            action_name == "list"
-            and not getattr(handler, "__paginated__", False)
-            and viewset_cls.pagination_class
-        ):
+        if action_name == "list" and not getattr(handler, "__paginated__", False) and viewset_cls.pagination_class:
             handler = paginate(viewset_cls.pagination_class)(handler)
 
         # Derive route name from the viewset base + verbatim action suffix
@@ -302,7 +312,8 @@ def expand_viewset(
             viewset_cls,
             base_path=path,
             lookup_field=actual_lookup_field,
-            include_in_schema=merged_include_in_schema,
+            include_in_schema=base_include_in_schema,
+            validate_response=validate_response,
             base_name=vs_base,
             base_name_explicit=name is not None,
             _router_middleware=_router_middleware,
@@ -320,6 +331,7 @@ def iter_custom_actions(
     base_name: str | None = None,
     base_name_explicit: bool = False,
     include_in_schema: bool | None = None,
+    validate_response: bool | None = None,
     _router_middleware: list[Any] | None = None,
     _router_auth: list[Any] | None = None,
     _router_guards: list[Any] | None = None,
@@ -376,9 +388,7 @@ def iter_custom_actions(
         # Example: /users/{id}/activate
         # Collection-level action: /base_path/action_name
         # Example: /users/active
-        action_path = (
-            f"{base_path}/{{{lookup_field}}}/{attr.path}" if attr.detail else f"{base_path}/{attr.path}"
-        )
+        action_path = f"{base_path}/{{{lookup_field}}}/{attr.path}" if attr.detail else f"{base_path}/{attr.path}"
 
         # Register route for each HTTP method
         for http_method in attr.methods:
@@ -433,7 +443,9 @@ def iter_custom_actions(
             # Action-specific takes precedence if explicitly set
             final_auth = _first_not_none(attr.auth, class_auth, _router_auth)
             final_guards = _first_not_none(attr.guards, class_guards, _router_guards)
-            final_validate_response = _first_not_none(attr.validate_response, class_validate_response)
+            final_validate_response = _first_not_none(
+                attr.validate_response, validate_response, class_validate_response
+            )
 
             # Derive the action's reverse name: base + suffix. Both an explicit
             # @action(name=...) suffix and the function-name fallback are used
@@ -454,7 +466,7 @@ def iter_custom_actions(
                 "tags": _first_not_none(attr.tags, _router_tags),
                 "summary": attr.summary,
                 "description": attr.description,
-                "include_in_schema": include_in_schema,
+                "include_in_schema": _first_not_none(attr.include_in_schema, include_in_schema),
             }
             if _router_middleware is not None:
                 kwargs["_router_middleware"] = _router_middleware

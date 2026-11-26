@@ -237,7 +237,7 @@ The routes are `POST /articles/{pk}/publish` and `GET /articles/drafts`.
 | `detail` | required | `True` for `/path/{pk}/<name>`, `False` for `/path/<name>`. |
 | `path` | the method name | The last path segment. |
 | `name` | the method name | The suffix of the route name. |
-| `auth`, `guards`, `status_code`, `validate_response`, `tags` | `None` | Options of the route. Each wins over the class and the registration. |
+| `auth`, `guards`, `status_code`, `validate_response`, `include_in_schema`, `tags` | `None` | Options of the route. Each wins over the class and the registration. |
 | `response_model` | none | The response type, in place of the return type. |
 | `summary`, `description`, `deprecated` | `None`, `None`, `False` | OpenAPI fields of the operation. |
 
@@ -390,12 +390,103 @@ This creates:
 
 `Router.view()` takes the same options as `api.view()`: `name`, `methods`, `guards`, `auth`, `status_code`, and `tags`.
 `Router.viewset()` takes the same options as `api.viewset()`.
+Both decorators accept `include_in_schema` and `validate_response`.
+`Router()` also accepts both options as router defaults.
 Router middleware, auth, guards, and tags apply to the generated routes.
 Nested routers add their prefixes once.
 
 `@action` works with `@router.viewset()`.
 `@router.view()` rejects `@action`, as `@api.view()` does.
 Use a `ViewSet` for custom actions.
+
+### Schema and validation layers
+
+`include_in_schema` and `validate_response` follow one chain:
+
+```text
+BoltAPI < parent router < child router < APIView < handler
+```
+
+`None` inherits the next outer value.
+A non-`None` value wins at the most specific layer.
+The handler layer is a view method or an `@action` option.
+For views without a router, the chain is `BoltAPI < APIView < handler`.
+
+#### Router defaults
+
+A router value overrides the API value.
+
+```python
+from django_bolt import BoltAPI, Router
+
+api = BoltAPI(include_in_schema=False)
+router = Router(prefix="/public", include_in_schema=True)
+
+
+@router.get("/status")
+async def status():
+    return {"ok": True}
+
+
+api.include_router(router)
+```
+
+`GET /public/status` appears in the schema.
+Other API routes stay hidden.
+
+#### View and method values
+
+A view class overrides its router.
+A method overrides its view class.
+
+```python
+from django_bolt import Router
+from django_bolt.views import APIView
+
+router = Router()
+
+
+@router.view("/things")
+class ThingView(APIView):
+    include_in_schema = False
+
+    async def get(self, request):
+        return {}
+
+    async def post(self, request):
+        return {}
+
+    post.include_in_schema = True
+```
+
+`GET /things` stays out of the schema.
+`POST /things` appears in the schema.
+
+#### Action values
+
+An `@action` option overrides the viewset class.
+
+```python
+from django_bolt import Router, action
+from django_bolt.views import ViewSet
+
+router = Router()
+
+
+@router.viewset("/items")
+class ItemViewSet(ViewSet):
+    validate_response = True
+
+    async def list(self, request):
+        return []
+
+    @action(methods=["GET"], detail=False, validate_response=False)
+    async def loose(self, request):
+        return []
+```
+
+`GET /items` validates the response.
+`GET /items/loose` skips validation.
 
 ## See also
 
