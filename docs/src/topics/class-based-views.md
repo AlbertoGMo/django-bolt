@@ -354,7 +354,48 @@ Override `get_serializer_class(action=None)` to choose a serializer at run time.
 
 Bolt names each route of a ViewSet `<base>-<action>`. The base is the `name` argument of `api.viewset()`, or the class name. For example, `ArticleViewSet-list` and `ArticleViewSet-publish`. The routes of an `APIView` get the class name, or the `name` argument. See [Routing](routing.md) for reverse lookups.
 
-Bolt has no router objects for ViewSets, as Django REST Framework has. `api.viewset()` makes the routes. A `Router` holds function routes only.
+## Routers
+
+Register the same view classes on a `Router`. Include the router in a `BoltAPI` once.
+
+```python
+from django_bolt import BoltAPI, Router, action
+from django_bolt.views import APIView, ViewSet
+
+api = BoltAPI()
+users_router = Router(prefix="/users", tags=["users"])
+
+@users_router.view("/{user_id}")
+class UserView(APIView):
+    async def get(self, request, user_id: int):
+        return {"id": user_id}
+
+@users_router.viewset("", name="user")
+class UserViewSet(ViewSet):
+    async def list(self, request):
+        return [{"id": 1}]
+
+    @action(methods=["POST"], detail=True)
+    async def activate(self, request, pk: int):
+        return {"activated": pk}
+
+api.include_router(users_router)
+```
+
+This creates:
+
+- `GET /users/{user_id}` from `UserView`
+- The CRUD routes from `UserViewSet`, such as `GET /users` and `GET /users/{pk}`
+- `POST /users/{pk}/activate` from `@action`
+
+`Router.view()` takes the same options as `api.view()`: `name`, `methods`, `guards`, `auth`, `status_code`, and `tags`.
+`Router.viewset()` takes the same options as `api.viewset()`.
+Router middleware, auth, guards, and tags apply to the generated routes.
+Nested routers add their prefixes once.
+
+`@action` works with `@router.viewset()`.
+`@router.view()` rejects `@action`, as `@api.view()` does.
+Use a `ViewSet` for custom actions.
 
 ## See also
 
