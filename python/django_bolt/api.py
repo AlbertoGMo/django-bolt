@@ -3010,7 +3010,7 @@ class BoltAPI:
         if self._error_formatter is None:
             return None
         # Pass the originating API so render_core_error can set `_current_api`
-        # for render_error_template(middleware=True);
+        # for run_view_with_middleware(middleware=True);
         return functools.partial(render_core_error, self._error_formatter, api=self)
 
     def _describe_lane_affinity_error(self, error: LaneAffinityError, handler: Callable, handler_id: int) -> None:
@@ -3423,7 +3423,7 @@ class BoltAPI:
             # registered the route, and for its router and route Python middleware.
             # A merged API keeps the middleware chain of that API (Litestar-style).
             middleware_api = meta["_middleware_api"]
-            # Track originating API for render_error_template(middleware=True).
+            # Track originating API for run_view_with_middleware(middleware=True).
             # Active during error handling, reset in `finally`.
             _api_token = _current_api.set(middleware_api or self._handler_api_map.get(handler_id) or self)
             if middleware_api is not None:
@@ -3478,7 +3478,7 @@ class BoltAPI:
         if meta["can_lane_dispatch"]:
             return run_on_request_lane(self._dispatch, handler, request, handler_id)
 
-        # Track the originating API for render_error_template(middleware=True).
+        # Track the originating API for run_view_with_middleware(middleware=True).
         # `_dispatch` does this for the lane/async paths; the plain sync path
         # must do it too, so a sync error formatter sees the same API.
         _api_token = _current_api.set(

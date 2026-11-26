@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from django.http import HttpResponse
@@ -13,6 +15,7 @@ from .middleware.django_adapter import (
     DjangoMiddlewareStack,
     _to_bolt_response,
     _to_django_request,
+    _to_django_response,
 )
 from .middleware.django_loader import get_django_middleware_stack
 from .middleware_response import _BODY_BYTES
@@ -53,21 +56,20 @@ def render(
 
 def _resolve_middleware(middleware: Any):
     """
-    Return a ``DjangoMiddlewareStack`` for the error render, or None.
+    Return a ``DjangoMiddlewareStack`` or None.
 
     - ``middleware=False`` / ``middleware=None`` -> no middleware.
     - ``middleware=True`` -> reuse the originating ``BoltAPI``'s
       ``DjangoMiddlewareStack`` (read lazily via the ``_current_api`` ContextVar).
       If the API has no Django middleware -> no middleware. NO ``settings.MIDDLEWARE``
-      fallback. ``settings.MIDDLEWARE`` can still arrive if
-      ``BoltAPI(django_middleware=True)`` which loads it into ``api._middleware``.
+      fallback. ``settings.MIDDLEWARE`` still arrives when
+      ``BoltAPI(django_middleware=True)`` loads it into ``api._middleware``.
     - ``middleware=<DjangoMiddlewareStack>`` -> custom stack.
     - ``middleware=[...]`` -> explicit classes/dotted paths.
 
-    No cloning ``middleware_classes``. No per-call re-spawn. ``render_error_template``
-    stays stateless. ``DjangoMiddlewareStack`` builds a per-call ``_BoundChain``
-    without mutating the API's stack. ``render_error_template`` itself stores nothing
-    across calls.
+    No cloning ``middleware_classes``. No per-call re-spawn. Nothing stores
+    anything across calls. ``DjangoMiddlewareStack`` builds a per-call
+    ``_BoundChain`` without mutating the API's stack.
     """
     if middleware is False or middleware is None:
         return None
@@ -89,8 +91,8 @@ def _resolve_middleware(middleware: Any):
         return DjangoMiddlewareStack(classes)
 
     raise TypeError(
-        "render_error_template() middleware must be True, False, None, a "
-        "DjangoMiddlewareStack, or a list of middleware classes or dotted paths, "
+        "middleware must be True, False, None, a DjangoMiddlewareStack, "
+        "or a list of middleware classes or dotted paths, "
         f"not {type(middleware).__name__}"
     )
 
@@ -117,7 +119,7 @@ def _response_from_middleware(response) -> Response:
             headers[name] = value
 
     if getattr(response, "_body_kind", _BODY_BYTES) != _BODY_BYTES:
-        raise TypeError("render_error_template() cannot return a file or a stream body")
+        raise TypeError("cannot return a file or a stream body")
 
     result = Response(
         content=response.body,
@@ -144,10 +146,74 @@ def _response_from_middleware(response) -> Response:
     return result
 
 
-def _render_without_middleware(request, view) -> Response:
-    """Render the template with a Django request, but no middleware."""
-    django_request = _to_django_request(request)
-    return _response_from_middleware(_to_bolt_response(view(django_request)))
+async def run_view_with_middleware(
+    request,
+    view: Callable[..., Any],
+    *,
+    middleware: Any = True,
+    **kwargs: Any,
+) -> Response:
+    """Run ``view`` through Django middleware. Nothing to do with errors.
+
+    ``view`` is any request-to-response callable. It receives a Django
+    ``HttpRequest`` and any ``**kwargs`` forwarded here, and may be sync or
+    async. ``view`` must NOT be a response class itself; wrap it in a
+    ``def``/``async def`` that returns a response. It can return a Bolt
+    ``Response``, a Bolt ``JSON``/``HTML``/``PlainText``/``Redirect``, a Django
+    ``HttpResponse``, ``MiddlewareResponse``, or bytes. The returned value is
+    converted and, if middleware is present, run through Django middleware.
+    ``run_view_with_middleware`` always returns a plain Bolt ``Response``
+    (HTTP status, Content-Type, body, headers, cookies preserved); it does not
+    return a ``JSON``/``HTML`` instance. File or stream bodies are rejected
+    with ``TypeError("cannot return a file or a stream body")``.
+
+    ``middleware`` has the same meaning as elsewhere:
+    ``True`` (default) reuses the originating ``BoltAPI``'s
+    ``DjangoMiddlewareStack`` (read lazily via the ``_current_api`` ContextVar;
+    NOT stored on ``request``); ``False`` or ``None`` runs no middleware; a
+    ``DjangoMiddlewareStack`` uses that custom stack; a list of middleware
+    classes or dotted paths builds a stack. No ``settings.MIDDLEWARE`` fallback;
+    no cloning; no rebinding. The middleware ``process_request`` /
+    ``process_view`` / ``process_response`` hooks run around ``view`` in order,
+    and a middleware may short-circuit or replace the response, as in Django.
+
+    The function stores nothing across calls.
+    """
+    stack = _resolve_middleware(middleware)
+
+    async def wrapped_view(django_request):
+        result = view(django_request, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    if stack is None:
+        django_request = _to_django_request(request)
+        response = await wrapped_view(django_request)
+        return _response_from_middleware(_to_bolt_response(_to_django_response(response)))
+
+    return _response_from_middleware(await stack.run_with_view(request, wrapped_view))
+
+
+async def render_template_with_middleware(
+    request,
+    template_name: str,
+    *,
+    context: dict[str, Any] | None = None,
+    middleware: Any = True,
+    using: str | None = None,
+) -> Response:
+    """Render a Django template through ``run_view_with_middleware``.
+
+    Uses :func:`shortcuts.render`. The template is rendered with the
+    middleware-modified Django ``HttpRequest`` inside the middleware chain, so
+    session, user, messages and ``{% csrf_token %}`` work. Not error-specific.
+    """
+
+    def view(django_request):
+        return render(django_request, template_name, context, using=using)
+
+    return await run_view_with_middleware(request, view, middleware=middleware)
 
 
 async def render_error_template(
@@ -195,9 +261,4 @@ async def render_error_template(
         status = error.status if error is not None else 500
 
     view = _make_template_view(template_name, template_context, status, using)
-    stack = _resolve_middleware(middleware)
-    if stack is None:
-        return _render_without_middleware(request, view)
-
-    response = await stack.run_with_view(request, view)
-    return _response_from_middleware(response)
+    return await run_view_with_middleware(request, view, middleware=middleware)

@@ -128,11 +128,12 @@ def get_django_middleware_stack(api: Any) -> DjangoMiddlewareStack | None:
     """Return the API-level Django middleware stack of an API, or None.
 
     This is the stack that ``BoltAPI(django_middleware=...)`` built. Pass it to
-    ``render_error_template(middleware=...)``, or use ``middleware=True`` which
-    reads it lazily from the ``_current_api`` ContextVar. The API stack is NOT
-    cloned and NOT rebound; ``render_error_template`` builds a per-call
-    ``_BoundChain`` around the template view without mutating it. Returns None
-    when ``api`` has no ``DjangoMiddlewareStack``.
+    ``run_view_with_middleware(middleware=...)`` (or ``render_error_template``),
+    or use ``middleware=True`` which reads it lazily from the ``_current_api``
+    ContextVar; no need to call this for ``middleware=True``. The API stack is
+    NOT cloned and NOT rebound; ``run_view_with_middleware`` builds a per-call
+    ``_BoundChain`` around the view without mutating it. Returns None when
+    ``api`` has no ``DjangoMiddlewareStack``.
     """
     return next(
         (

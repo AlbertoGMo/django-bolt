@@ -576,7 +576,7 @@ class DjangoMiddlewareStack:
         "_compatibility_chain",  # Correctness-first mixed hook/call-only path
         "_ordered_hook_middleware",  # Hook middleware in declared order
         "_plan_cache",  # Cached spawned-once _MiddlewarePlan
-        "_bound_chain",  # Last applied _BoundChain for __call__ (not used by render_error_template)
+        "_bound_chain",  # Last applied _BoundChain for __call__ (not used by run_view_with_middleware)
     )
 
     def __init__(self, middleware_classes: list):
@@ -653,7 +653,7 @@ class DjangoMiddlewareStack:
         """Return the spawned-once middleware plan, building it if needed.
 
         Middleware **classes** are turned into instances ONCE per stack, not
-        per request and not per ``render_error_template`` call. ``middleware_classes``
+        per request and not per ``run_view_with_middleware`` call. ``middleware_classes``
         is not mutated. Hook-based instances are reusable across chains because
         the adapter drives ``get_response`` itself; only ``__call__``-only
         middleware needs a per-chain ``get_response`` (see ``_build_bound_chain``).
@@ -742,7 +742,7 @@ class DjangoMiddlewareStack:
 
         Kept for ``BoltAPI._wrap_middleware_spec`` and ``run_with_view``. The
         chain is built via :meth:`_build_bound_chain`; middleware instances come
-        from the spawned-once :class:`_MiddlewarePlan`. ``render_error_template``
+        from the spawned-once :class:`_MiddlewarePlan`. ``run_view_with_middleware``
         uses :meth:`_build_bound_chain` directly so it never mutates ``self``.
         """
         bound = self._build_bound_chain(get_response)

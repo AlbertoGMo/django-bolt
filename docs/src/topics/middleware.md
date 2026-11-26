@@ -365,7 +365,13 @@ api = BoltAPI(django_middleware={
 
 ### Error pages
 
-`render_error_template()` reuses the Django middleware stack of the API for an error page when `middleware=True` (the default). You do not need `get_django_middleware_stack(api)` for that. The helper does not clone the stack; it builds a short chain for the template view, so the routes keep their own stack. See [Error pages with Django middleware](error-handling.md#error-pages-with-django-middleware).
+`render_error_template()` reuses the Django middleware stack of the API for an error page when `middleware=True` (the default). You do not need `get_django_middleware_stack(api)` for that. The helper does not clone the stack; it builds a short chain for the view, so the routes keep their own stack. See [Error pages with Django middleware](error-handling.md#error-pages-with-django-middleware).
+
+### Run any view through middleware
+
+`run_view_with_middleware()` runs any request-to-response callable through the API's Django middleware, not only error pages. It is not tied to templates or to errors. `middleware=True` (the default) reuses the API stack via `_current_api`; `middleware=False`/`None` runs no middleware; a `DjangoMiddlewareStack` or a list of classes/paths uses that stack. `**kwargs` are forwarded to the view. See [Run any view through Django middleware](error-handling.md#run-any-view-through-django-middleware-run_view_with_middleware).
+
+`render_template_with_middleware()` is a thin template helper: it renders a Django template with `shortcuts.render`, with the middleware-modified `HttpRequest`, through `run_view_with_middleware`.
 
 ### Using DjangoMiddleware wrapper
 

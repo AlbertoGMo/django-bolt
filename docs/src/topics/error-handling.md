@@ -466,7 +466,7 @@ The formatter must be async, because the helper awaits the middleware. With an a
 
 There is no fallback to `settings.MIDDLEWARE`. `BoltAPI(django_middleware=True)` already loads `settings.MIDDLEWARE` into the API stack.
 
-The helper does not clone or rebind the API stack. It builds a short chain for the template view on each call. The middleware instances are spawned one time for the stack, as in a normal request. The API's stack stays bound to its routes.
+The helper does not clone or rebind the API stack. It builds a short chain for the view on each call. The middleware instances are spawned one time for the stack, as in a normal request. The API's stack stays bound to its routes.
 
 The middleware runs a second time for an error that Python raised, because the route already ran it. Session, authentication and messages are safe to run again. A middleware with a side effect, such as an audit log or a request counter, sees the error request twice. Pass a shorter list, or `middleware=False`, to leave such middleware out. A 404 for an unknown route has not run the middleware before, so it needs this pass.
 
@@ -475,6 +475,91 @@ If the middleware returns its own response, that response wins, as in Django. Fo
 An error page needs middleware for `user`, `messages`, `session` and `{% csrf_token %}`. Without middleware, Django's `auth` and `messages` context processors can raise, because their middleware did not set the request attributes.
 
 A route error uses the API that registered the route, also after `mount()`. A 404 or 401 from the Rust core has no route. It uses the API that `runbolt` serves. If that API has no Django middleware, pass an explicit stack or a list. Route-level Django middleware is not part of the API stack; add it to the list if the error page needs it.
+
+### Run any view through Django middleware: `run_view_with_middleware`
+
+The middleware-running part is not tied to templates or to errors. `run_view_with_middleware()` runs any request-to-response callable through the API's Django middleware. It is called inside a request, so `_current_api` is set; `middleware` works exactly as above.
+
+```python
+from django.http import HttpResponse
+
+from django_bolt.shortcuts import run_view_with_middleware
+
+
+async def my_view(django_request, kind="not_found", status_code=404):
+    return HttpResponse(f'{{"kind":"{kind}"}}', status=status_code, content_type="application/json")
+
+
+# inside a handler or error formatter that has `request`:
+response = await run_view_with_middleware(
+    request,
+    view=my_view,            # sync or async callable; NOT a template string
+    middleware=True,         # True | False | None | DjangoMiddlewareStack | list
+    kind="not_found",        # forwarded to my_view as **kwargs
+    status_code=404,
+)
+```
+
+`view` receives a Django `HttpRequest` and any `**kwargs` forwarded here. It can return a Bolt `Response`, a Django `HttpResponse`, `MiddlewareResponse`, or bytes. `middleware=False`/`None` runs no middleware. Nothing here needs `get_django_middleware_stack(api)`, and `request`/`request.state` are not modified.
+
+#### What `view` can return
+
+`view` must be a **request-to-response callable**. It must **not** be the response class itself. Pass a `def`/`async def` that returns a response, not `view=JSON` or `view=HTML`.
+
+A view can return any of these. They are converted, run through Django middleware, and returned as a plain Bolt `Response`:
+
+| `view` returns | Notes |
+|----------------|-------|
+| `django.http.HttpResponse` | Django response passthrough |
+| `django_bolt.responses.Response` | Bolt base response |
+| `django_bolt.responses.JSON` | JSON; `JSON(data, status_code=..., headers=...)` |
+| `django_bolt.responses.HTML` | HTML; `HTML(html, status_code=..., headers=...)` |
+| `django_bolt.responses.PlainText` | Plain text |
+| `django_bolt.responses.Redirect` | Redirect (a 3xx is valid) |
+| `django_bolt.responses.MiddlewareResponse` | Bolt middleware response |
+| `bytes` | Raw body |
+
+`run_view_with_middleware()` always returns a **`django_bolt.responses.Response`**. It does not return a `JSON`/`HTML` instance. HTTP status, `Content-Type`, body, headers, and cookies are preserved.
+
+**Not supported:** `view=JSON` or `view=HTML` as the callable. `JSON` takes `data`, `HTML` takes `html`; neither takes a `request`. `view=` must be a callable. **Not supported for output:** `File`, `FileResponse`, `StreamingResponse`, or any file/stream body; `_to_django_response` accepts them but `_response_from_middleware` raises `TypeError("cannot return a file or a stream body")`.
+
+**`JSON` / `HTML` view example** — no lambda; wrap the constructor in a named view:
+
+```python
+from django_bolt.responses import HTML, JSON
+from django_bolt.shortcuts import run_view_with_middleware
+
+
+def json_view(django_request, kind="not_found", status_code=404):
+    return JSON({"kind": kind}, status_code=status_code)   # Bolt JSON response
+
+
+def html_view(django_request, kind="not_found", status_code=404):
+    return HTML(f"<h1>{kind}</h1>", status_code=status_code)  # Bolt HTML response
+
+
+# inside a handler or error formatter that has `request`:
+json_response = await run_view_with_middleware(request, view=json_view, middleware=True, kind="not_found")
+html_response = await run_view_with_middleware(request, view=html_view, middleware=True, kind="not_found")
+```
+
+### Template rendering through middleware: `render_template_with_middleware`
+
+For a Django template, use `render_template_with_middleware()`, which reuses `shortcuts.render` and runs it through `run_view_with_middleware`, rendering with the middleware-modified `HttpRequest`:
+
+```python
+from django_bolt.shortcuts import render_template_with_middleware
+
+response = await render_template_with_middleware(
+    request,
+    "errors/404.html",
+    context={"kind": "not_found"},
+    middleware=True,
+    using=None,
+)
+```
+
+`render_error_template()` is the error-page alternative: it adds `error`, `status`, and renders the template with the error in context, then delegates to `run_view_with_middleware`.
 
 ### OpenAPI schema
 

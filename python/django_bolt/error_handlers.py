@@ -812,7 +812,7 @@ def render_core_error(
     event loop of the worker.
 
     ``api`` is the originating ``BoltAPI`` (from ``_rust_error_renderer``); set
-    ``_current_api`` so ``render_error_template(middleware=True)`` can reuse the
+    ``_current_api`` so ``run_view_with_middleware(middleware=True)`` can reuse the
     API's ``DjangoMiddlewareStack``. For a Rust core 404/401 there is no matched
     route, so ``api`` is the server ``merged_api``/ ``api``.
     """
