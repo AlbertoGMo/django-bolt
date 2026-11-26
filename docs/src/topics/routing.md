@@ -224,6 +224,8 @@ class UserViewSet(ViewSet):
 
 Without `name=`, the base falls back to the verbatim class name (`UserViewSet-list`), so set `name=` on viewsets you intend to reverse.
 
+`Router.view()` and `Router.viewset()` accept `name=` in the same way. See [Routers](class-based-views.md#routers).
+
 ### Collisions
 
 Names are resolved when the urlpatterns are built:

@@ -8,12 +8,27 @@ Routes defined on a router inherit the router's middleware, auth, and guards.
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Optional
 
+from .classviews import expand_api_view, expand_viewset, iter_custom_actions
 from .middleware.middleware import normalize_middleware_specs
+from .views import APIView, ViewSet
 
 if TYPE_CHECKING:
     from .auth.backends import AuthenticationBackend
     from .auth.guards import Guard
     from .middleware import MiddlewareType
+
+
+def _router_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Clean class-route kwargs before `Router._add` applies router defaults."""
+    out = dict(kwargs)
+    out.pop("_router_middleware", None)
+    out.pop("_router_auth", None)
+    out.pop("_router_guards", None)
+    out.pop("_router_tags", None)
+    for key in ("auth", "guards", "tags"):
+        if out.get(key) is None:
+            out.pop(key, None)
+    return out
 
 
 class Router:
@@ -179,6 +194,68 @@ class Router:
         def dec(fn: Callable):
             self._add("QUERY", path, fn, **kwargs)
             return fn
+
+        return dec
+
+    def view(
+        self,
+        path: str,
+        *,
+        name: str | None = None,
+        methods: list[str] | None = None,
+        guards: list[Any] | None = None,
+        auth: list["AuthenticationBackend"] | None = None,
+        status_code: int | None = None,
+        tags: list[str] | None = None,
+    ):
+        """Register an `APIView` subclass on this router."""
+
+        def dec(view_cls: type[APIView]) -> type[APIView]:
+            routes = expand_api_view(
+                view_cls,
+                path,
+                name=name,
+                methods=methods,
+                guards=guards,
+                auth=auth,
+                status_code=status_code,
+                tags=tags,
+            )
+            for route in routes:
+                self._add(route.method, route.path, route.handler, **_router_kwargs(route.kwargs))
+            # `@action` under `@router.view` is not supported, matching `@api.view`.
+            iter_custom_actions(view_cls, base_path=None, lookup_field=None)
+            return view_cls
+
+        return dec
+
+    def viewset(
+        self,
+        path: str,
+        *,
+        name: str | None = None,
+        guards: list[Any] | None = None,
+        auth: list["AuthenticationBackend"] | None = None,
+        status_code: int | None = None,
+        lookup_field: str = "pk",
+        tags: list[str] | None = None,
+    ):
+        """Register a `ViewSet` subclass on this router."""
+
+        def dec(viewset_cls: type[ViewSet]) -> type[ViewSet]:
+            routes = expand_viewset(
+                viewset_cls,
+                path,
+                name=name,
+                guards=guards,
+                auth=auth,
+                status_code=status_code,
+                lookup_field=lookup_field,
+                tags=tags,
+            )
+            for route in routes:
+                self._add(route.method, route.path, route.handler, **_router_kwargs(route.kwargs))
+            return viewset_cls
 
         return dec
 

@@ -238,6 +238,56 @@ Notes:
 - `list_serializer_class`, `create_serializer_class`, and
   `update_serializer_class` are used automatically by the built-in CRUD helpers.
 
+### Router class-based view decorators
+
+Include a `Router` in a `BoltAPI` to register its view classes.
+
+#### router.view(path, **options)
+
+Register an `APIView` subclass on the router.
+The options match `api.view()`.
+
+```python
+from django_bolt import Router
+from django_bolt.views import APIView
+
+router = Router(prefix="/users")
+
+@router.view("/{user_id}")
+class UserView(APIView):
+    async def get(self, request, user_id: int):
+        return {"id": user_id}
+```
+
+#### router.viewset(path, **options)
+
+Register a `ViewSet` subclass on the router.
+The options match `api.viewset()`.
+
+```python
+from django_bolt import Router, action
+from django_bolt.views import ViewSet
+
+router = Router(prefix="/users")
+
+@router.viewset("", name="user")
+class UserViewSet(ViewSet):
+    async def list(self, request):
+        return [{"id": 1}]
+
+    @action(methods=["POST"], detail=True)
+    async def activate(self, request, pk: int):
+        return {"activated": pk}
+```
+
+Notes:
+
+- Router prefixes, middleware, auth, guards, and tags apply to these routes.
+- Nested routers add their prefixes once.
+- `@action` works with `router.viewset()`.
+- `router.view()` rejects `@action`.
+- The `Router` constructor has no `include_in_schema` or `validate_response` defaults.
+
 ### WebSocket decorator
 
 #### @api.websocket(path, *, name=None, guards=None, auth=None, tags=None, summary=None, description=None, include_in_schema=None)
