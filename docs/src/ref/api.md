@@ -28,6 +28,7 @@ BoltAPI(
     logging_config=None,       # Custom logging configuration
     compression=None,          # CompressionConfig for response compression
     openapi_config=None,       # OpenAPIConfig for documentation
+    validate_response=True,    # Response validation default for this API's routes
     include_in_schema=None,    # OpenAPI visibility default for this API's routes
     error_formatter=None,      # Function that formats the framework error responses
 )
@@ -45,7 +46,8 @@ BoltAPI(
 | `logging_config` | `LoggingConfig` | `None` | Custom logging configuration |
 | `compression` | `CompressionConfig` | `None` | Response compression settings |
 | `openapi_config` | `OpenAPIConfig` | `None` | Configuration for OpenAPI documentation |
-| `include_in_schema` | `bool` or `None` | `None` | Default OpenAPI visibility for this API's routes. A route, view, or viewset value wins. `None` inherits from the API this one is mounted into |
+| `validate_response` | `bool` | `True` | Default response validation for this API's routes |
+| `include_in_schema` | `bool` or `None` | `None` | Default OpenAPI visibility for this API's routes. A route, view, viewset, or router value wins. `None` inherits from the API this one is mounted into |
 | `error_formatter` | callable or `None` | `None` | `(error: BoltError, request) -> Response`. It formats each error response that the framework makes. Use `problem_details` for RFC 9457. See [Error formatter](../topics/error-handling.md#error-formatter) |
 
 `middleware` fails fast for unsupported instances. Pass middleware classes (`pass class, not instance`) for global/router lists.
@@ -191,7 +193,8 @@ All route decorators accept these options:
 | `tags` | `list[str]` | OpenAPI tags for grouping |
 | `auth` | `list` | Authentication backends |
 | `guards` | `list` | Permission guards |
-| `include_in_schema` | `bool` or `None` | Include in OpenAPI docs. `None` inherits from the view class, then from the `BoltAPI` |
+| `include_in_schema` | `bool` or `None` | Include in OpenAPI docs. `None` inherits from the handler, view, router, then `BoltAPI` |
+| `validate_response` | `bool` or `None` | Validate responses. `None` inherits from the handler, view, router, then `BoltAPI` |
 
 ### Class-based view decorators
 
@@ -246,6 +249,7 @@ Include a `Router` in a `BoltAPI` to register its view classes.
 
 Register an `APIView` subclass on the router.
 The options match `api.view()`.
+They include `include_in_schema` and `validate_response`.
 
 ```python
 from django_bolt import Router
@@ -263,6 +267,7 @@ class UserView(APIView):
 
 Register a `ViewSet` subclass on the router.
 The options match `api.viewset()`.
+They include `include_in_schema` and `validate_response`.
 
 ```python
 from django_bolt import Router, action
@@ -286,7 +291,9 @@ Notes:
 - Nested routers add their prefixes once.
 - `@action` works with `router.viewset()`.
 - `router.view()` rejects `@action`.
-- The `Router` constructor has no `include_in_schema` or `validate_response` defaults.
+- `Router(include_in_schema=..., validate_response=...)` sets router defaults.
+- The chain is `BoltAPI < parent router < child router < APIView < handler`.
+- `None` inherits. A non-`None` value wins at the most specific layer.
 
 ### WebSocket decorator
 

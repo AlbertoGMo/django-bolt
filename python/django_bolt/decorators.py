@@ -42,6 +42,7 @@ class ActionHandler:
         "response_model",
         "status_code",
         "validate_response",
+        "include_in_schema",
         "tags",
         "summary",
         "description",
@@ -59,6 +60,7 @@ class ActionHandler:
         response_model: Any = _RESPONSE_MODEL_UNSET,
         status_code: int | None = None,
         validate_response: bool | None = None,
+        include_in_schema: bool | None = None,
         tags: list[str] | None = None,
         summary: str | None = None,
         description: str | None = None,
@@ -73,6 +75,7 @@ class ActionHandler:
         self.response_model = response_model
         self.status_code = status_code
         self.validate_response = validate_response
+        self.include_in_schema = include_in_schema
         self.tags = tags
         self.summary = summary
         self.description = description
@@ -98,6 +101,7 @@ def action(
     response_model: Any = _RESPONSE_MODEL_UNSET,
     status_code: int | None = None,
     validate_response: bool | None = None,
+    include_in_schema: bool | None = None,
     tags: list[str] | None = None,
     summary: str | None = None,
     description: str | None = None,
@@ -128,6 +132,8 @@ def action(
         guards: Optional permission guards (overrides class-level guards)
         response_model: Optional response model for serialization
         status_code: Optional HTTP status code
+        validate_response: Optional response validation override
+        include_in_schema: Optional OpenAPI visibility override
 
     Returns:
         ActionHandler instance that wraps the function with metadata
@@ -188,6 +194,7 @@ def action(
             response_model=response_model,
             status_code=status_code,
             validate_response=validate_response,
+            include_in_schema=include_in_schema,
             tags=tags,
             summary=summary,
             description=description,

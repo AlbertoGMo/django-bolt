@@ -31,6 +31,15 @@ def _router_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _apply_router_defaults(meta: dict[str, Any], router: "Router") -> None:
+    """Fill undecided router layers. The nearest non-None value wins."""
+    for key in ("include_in_schema", "validate_response"):
+        if meta.get(key) is None:
+            value = getattr(router, key)
+            if value is not None:
+                meta[key] = value
+
+
 class Router:
     """
     Router for grouping routes with common configuration.
@@ -40,6 +49,10 @@ class Router:
     - Middleware inheritance (routes inherit router middleware)
     - Authentication/guard defaults
     - OpenAPI tags
+    - Schema and validation defaults
+
+    Schema and validation values inherit from the outer layer.
+    A non-None value wins at the most specific layer.
 
     Example:
         # Create router with middleware
@@ -72,6 +85,8 @@ class Router:
         "middleware",
         "auth",
         "guards",
+        "include_in_schema",
+        "validate_response",
         "_routes",
         "_parent",
         "_children",
@@ -86,6 +101,8 @@ class Router:
         auth: list["AuthenticationBackend"] | None = None,
         guards: list["Guard"] | None = None,
         parent: Optional["Router"] = None,
+        include_in_schema: bool | None = None,
+        validate_response: bool | None = None,
     ):
         """
         Initialize a router.
@@ -98,6 +115,8 @@ class Router:
             auth: Default authentication backends (can be overridden per-route)
             guards: Default guards/permissions (can be overridden per-route)
             parent: Parent router for nested routers
+            include_in_schema: Default OpenAPI visibility for router routes
+            validate_response: Default response validation for router routes
         """
         self.prefix = prefix.rstrip("/")
         self.tags = tags or []
@@ -105,6 +124,8 @@ class Router:
         self.middleware = normalize_middleware_specs(middleware, context="router")
         self.auth = auth
         self.guards = guards
+        self.include_in_schema = include_in_schema
+        self.validate_response = validate_response
         self._routes: list[tuple[str, str, Callable, dict[str, Any]]] = []
         self._parent = parent
         self._children: list[Router] = []
@@ -122,6 +143,7 @@ class Router:
             meta["auth"] = self.auth
         if self.guards is not None and "guards" not in meta:
             meta["guards"] = self.guards
+        _apply_router_defaults(meta, self)
         meta["_owner_router"] = self
         self._routes.append((method, full, handler, meta))
 
@@ -207,6 +229,8 @@ class Router:
         auth: list["AuthenticationBackend"] | None = None,
         status_code: int | None = None,
         tags: list[str] | None = None,
+        include_in_schema: bool | None = None,
+        validate_response: bool | None = None,
     ):
         """Register an `APIView` subclass on this router."""
 
@@ -220,6 +244,8 @@ class Router:
                 auth=auth,
                 status_code=status_code,
                 tags=tags,
+                include_in_schema=include_in_schema,
+                validate_response=validate_response,
             )
             for route in routes:
                 self._add(route.method, route.path, route.handler, **_router_kwargs(route.kwargs))
@@ -239,6 +265,8 @@ class Router:
         status_code: int | None = None,
         lookup_field: str = "pk",
         tags: list[str] | None = None,
+        include_in_schema: bool | None = None,
+        validate_response: bool | None = None,
     ):
         """Register a `ViewSet` subclass on this router."""
 
@@ -252,6 +280,8 @@ class Router:
                 status_code=status_code,
                 lookup_field=lookup_field,
                 tags=tags,
+                include_in_schema=include_in_schema,
+                validate_response=validate_response,
             )
             for route in routes:
                 self._add(route.method, route.path, route.handler, **_router_kwargs(route.kwargs))
@@ -301,6 +331,10 @@ class Router:
             route_meta = dict(meta)
             owner_router = route_meta.pop("_owner_router", self)
             route_meta["_router_middleware"] = owner_router.get_middleware_chain()
+            parent_router = owner_router._parent
+            while parent_router is not None:
+                _apply_router_defaults(route_meta, parent_router)
+                parent_router = parent_router._parent
             routes.append((method, path, handler, route_meta))
 
         for child in self._children:
