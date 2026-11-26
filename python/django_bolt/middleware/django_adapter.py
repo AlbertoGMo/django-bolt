@@ -19,6 +19,7 @@ import contextvars
 import io
 from asyncio.events import _get_running_loop
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from functools import partial
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ try:
         sync_to_async,
     )
     from django.http import HttpRequest, HttpResponse, QueryDict
+    from django.http.cookie import parse_cookie
     from django.utils.deprecation import MiddlewareMixin
     from django.utils.functional import LazyObject, empty
     from django.utils.module_loading import import_string
@@ -58,6 +60,7 @@ except ImportError:
     HttpRequest = None
     HttpResponse = None
     QueryDict = None
+    parse_cookie = None
     import_string = None
     MiddlewareMixin = None
     sync_to_async = None
@@ -505,6 +508,34 @@ def _needs_event_loop(middleware: Any) -> bool:
     )
 
 
+@dataclass
+class _MiddlewarePlan:
+    """Spawned-once middleware instances + hook/call-only split."""
+
+    ordered_hook_middleware: list = field(default_factory=list)
+    ordered_layers: list = field(default_factory=list)  # ("hook", entry) / ("call", class)
+    django_hook_middleware: list = field(default_factory=list)
+    thirdparty_hook_middleware: list = field(default_factory=list)
+    call_only_classes: list = field(default_factory=list)
+    has_hook_middleware: bool = False
+    has_call_only_middleware: bool = False
+
+
+@dataclass
+class _BoundChain:
+    """Per-``get_response`` chain; does not mutate ``DjangoMiddlewareStack``."""
+
+    get_response: Callable
+    ordered_hook_middleware: list = field(default_factory=list)
+    django_hook_middleware: list = field(default_factory=list)
+    thirdparty_hook_middleware: list = field(default_factory=list)
+    call_middleware_chain: Callable | None = None
+    call_middleware_chain_async: Callable | None = None
+    request_phase_async: Callable | None = None
+    response_phase_async: Callable | None = None
+    compatibility_chain: Callable | None = None
+
+
 class DjangoMiddlewareStack:
     """
     Wraps MULTIPLE Django middleware classes into a SINGLE Bolt middleware.
@@ -544,6 +575,8 @@ class DjangoMiddlewareStack:
         "_response_phase_async",  # One thread hop for all response-phase hooks
         "_compatibility_chain",  # Correctness-first mixed hook/call-only path
         "_ordered_hook_middleware",  # Hook middleware in declared order
+        "_plan_cache",  # Cached spawned-once _MiddlewarePlan
+        "_bound_chain",  # Last applied _BoundChain for __call__ (not used by render_error_template)
     )
 
     def __init__(self, middleware_classes: list):
@@ -571,6 +604,8 @@ class DjangoMiddlewareStack:
         self._response_phase_async = None
         self._compatibility_chain = None
         self._ordered_hook_middleware = []
+        self._plan_cache = None  # spawned-once _MiddlewarePlan (O2-Full)
+        self._bound_chain = None  # last applied _BoundChain for __call__
 
     @property
     def supports_lane_dispatch(self) -> bool:
@@ -614,62 +649,113 @@ class DjangoMiddlewareStack:
             return raw(*args)
         return await hook(*args)
 
-    def _create_middleware_instance(self, get_response: Callable) -> None:
-        """
-        Create middleware instances, separating into three categories:
-        1. Django built-in hook-based -> direct calls (fast, safe)
-        2. Third-party hook-based -> sync_to_async (slower, but safe for blocking I/O)
-        3. __call__-only -> sync chain with sync_to_async
-        An async-only __call__ middleware goes to the compatibility chain, which awaits it.
-        """
-        self.get_response = get_response
-        self._django_hook_middleware = []
-        self._thirdparty_hook_middleware = []
-        self._call_middleware_chain = None
-        self._call_middleware_chain_async = None
-        self._request_phase_async = None
-        self._response_phase_async = None
-        self._compatibility_chain = None
-        self._ordered_hook_middleware = []
+    def _middleware_plan(self) -> _MiddlewarePlan:
+        """Return the spawned-once middleware plan, building it if needed.
 
-        call_only_classes = []
+        Middleware **classes** are turned into instances ONCE per stack, not
+        per request and not per ``render_error_template`` call. ``middleware_classes``
+        is not mutated. Hook-based instances are reusable across chains because
+        the adapter drives ``get_response`` itself; only ``__call__``-only
+        middleware needs a per-chain ``get_response`` (see ``_build_bound_chain``).
+        """
+        cached = self._plan_cache
+        if cached is not None:
+            return cached
+
+        ordered_hook_middleware: list[dict] = []
+        ordered_layers: list[tuple[str, Any]] = []
+        django_hook_middleware: list = []
+        thirdparty_hook_middleware: list = []
+        call_only_classes: list = []
 
         for middleware_class in self.middleware_classes:
             if self._has_hook_methods(middleware_class):
                 entry = self._create_hook_entry(middleware_class)
-                self._ordered_hook_middleware.append(entry)
-
+                ordered_hook_middleware.append(entry)
+                ordered_layers.append(("hook", entry))
                 if entry["is_django_builtin"]:
-                    self._django_hook_middleware.append(entry["instance"])
+                    django_hook_middleware.append(entry["instance"])
                 else:
-                    self._thirdparty_hook_middleware.append(entry["instance"])
+                    thirdparty_hook_middleware.append(entry["instance"])
             else:
                 call_only_classes.append(middleware_class)
+                ordered_layers.append(("call", middleware_class))
 
-        # A third-party hook can block, so it needs the request's thread. One hop
-        # then runs all hooks of a phase, the Django built-in ones too.
-        if self._thirdparty_hook_middleware:
-            entries = self._ordered_hook_middleware
-            if any(e["raw_process_request"] or e["raw_process_view"] for e in entries):
-                self._request_phase_async = sync_to_async(self._run_request_phase, thread_sensitive=True)
-            if any(e["raw_process_response"] for e in entries):
-                self._response_phase_async = sync_to_async(self._run_response_phase, thread_sensitive=True)
+        plan = _MiddlewarePlan(
+            ordered_hook_middleware=ordered_hook_middleware,
+            ordered_layers=ordered_layers,
+            django_hook_middleware=django_hook_middleware,
+            thirdparty_hook_middleware=thirdparty_hook_middleware,
+            call_only_classes=call_only_classes,
+            has_hook_middleware=bool(ordered_hook_middleware),
+            has_call_only_middleware=bool(call_only_classes),
+        )
+        self._plan_cache = plan
+        return plan
 
-        has_hook_middleware = bool(self._ordered_hook_middleware)
-        has_call_only_middleware = bool(call_only_classes)
+    def _build_bound_chain(self, get_response: Callable) -> _BoundChain:
+        """Build a per-``get_response`` chain WITHOUT mutating ``self``.
 
-        # Compatibility fallback: mixed hook + __call__ middleware cannot be safely flattened
-        # while preserving strict declared order and process_view semantics.
-        # An async-only middleware awaits on the event loop, so the sync chain
-        # below cannot run it. The compatibility chain gives it an async get_response.
-        if (has_hook_middleware and has_call_only_middleware) or any(map(_needs_event_loop, call_only_classes)):
-            self._compatibility_chain = self._build_compatibility_chain()
-            return
+        Reuses the spawned-once :class:`_MiddlewarePlan`. Only ``__call__``-only
+        middleware is built per chain (it needs ``get_response``), exactly as
+        the normal flow builds per chain. No ``middleware_classes`` cloning.
+        """
+        plan = self._middleware_plan()
+        ordered = plan.ordered_hook_middleware
 
-        # __call__-only stack: keep one sync_to_async boundary, precomputed at build time.
-        if has_call_only_middleware:
-            self._call_middleware_chain = self._build_call_only_chain(call_only_classes)
-            self._call_middleware_chain_async = sync_to_async(self._call_middleware_chain, thread_sensitive=True)
+        # request/response async hops, precomputed from spawned hook instances
+        request_phase_async = None
+        response_phase_async = None
+        if plan.thirdparty_hook_middleware:
+            if any(e["raw_process_request"] or e["raw_process_view"] for e in ordered):
+                request_phase_async = sync_to_async(self._run_request_phase, thread_sensitive=True)
+            if any(e["raw_process_response"] for e in ordered):
+                response_phase_async = sync_to_async(self._run_response_phase, thread_sensitive=True)
+
+        call_middleware_chain = None
+        call_middleware_chain_async = None
+        compatibility_chain = None
+
+        if (plan.has_hook_middleware and plan.has_call_only_middleware) or any(
+            map(_needs_event_loop, plan.call_only_classes)
+        ):
+            # Correctness-first mixed hook + __call__ path (matches normal flow).
+            compatibility_chain = self._build_compatibility_chain(get_response)
+        elif plan.has_call_only_middleware:
+            call_middleware_chain = self._build_call_only_chain(plan.call_only_classes, get_response)
+            call_middleware_chain_async = sync_to_async(call_middleware_chain, thread_sensitive=True)
+
+        return _BoundChain(
+            get_response=get_response,
+            ordered_hook_middleware=ordered,
+            django_hook_middleware=plan.django_hook_middleware,
+            thirdparty_hook_middleware=plan.thirdparty_hook_middleware,
+            call_middleware_chain=call_middleware_chain,
+            call_middleware_chain_async=call_middleware_chain_async,
+            request_phase_async=request_phase_async,
+            response_phase_async=response_phase_async,
+            compatibility_chain=compatibility_chain,
+        )
+
+    def _create_middleware_instance(self, get_response: Callable) -> None:
+        """Build a bound chain and apply it for ``__call__``.
+
+        Kept for ``BoltAPI._wrap_middleware_spec`` and ``run_with_view``. The
+        chain is built via :meth:`_build_bound_chain`; middleware instances come
+        from the spawned-once :class:`_MiddlewarePlan`. ``render_error_template``
+        uses :meth:`_build_bound_chain` directly so it never mutates ``self``.
+        """
+        bound = self._build_bound_chain(get_response)
+        self._bound_chain = bound
+        self.get_response = bound.get_response
+        self._django_hook_middleware = bound.django_hook_middleware
+        self._thirdparty_hook_middleware = bound.thirdparty_hook_middleware
+        self._call_middleware_chain = bound.call_middleware_chain
+        self._call_middleware_chain_async = bound.call_middleware_chain_async
+        self._request_phase_async = bound.request_phase_async
+        self._response_phase_async = bound.response_phase_async
+        self._compatibility_chain = bound.compatibility_chain
+        self._ordered_hook_middleware = bound.ordered_hook_middleware
 
     def _run_request_phase(self, django_request: HttpRequest, request: Request) -> tuple[HttpResponse | None, int]:
         """Run process_request and process_view of all hooks, in declared order.
@@ -677,7 +763,7 @@ class DjangoMiddlewareStack:
         Return the short-circuit response, if one exists, and the count of
         middleware that the request entered.
         """
-        entries = self._ordered_hook_middleware
+        entries = self._middleware_plan().ordered_hook_middleware
         entered = 0
         for entry in entries:
             entered += 1
@@ -704,15 +790,16 @@ class DjangoMiddlewareStack:
 
     def _run_response_phase(self, django_request: HttpRequest, django_response: HttpResponse, entered: int):
         """Run process_response of each entered middleware, in reverse order."""
-        entries = self._ordered_hook_middleware
+        entries = self._middleware_plan().ordered_hook_middleware
         for index in range(entered - 1, -1, -1):
             hook = entries[index]["raw_process_response"]
             if hook is not None:
                 django_response = hook(django_request, django_response)
         return django_response
 
-    def _build_call_only_chain(self, call_only_classes: list) -> Callable:
+    def _build_call_only_chain(self, call_only_classes: list, get_response: Callable | None = None) -> Callable:
         """Build the sync middleware chain for __call__-only middleware."""
+        get_response = self.get_response if get_response is None else get_response
 
         def innermost_sync_handler(django_request):
             """Sync bridge that calls async handler via async_to_sync."""
@@ -721,9 +808,9 @@ class DjangoMiddlewareStack:
 
             _sync_request_attributes(django_request, bolt_request)
             if in_lane_mode():
-                bolt_resp = drive_on_lane(self.get_response(bolt_request))
+                bolt_resp = drive_on_lane(get_response(bolt_request))
             else:
-                bolt_resp = async_to_sync(self.get_response)(bolt_request)
+                bolt_resp = async_to_sync(get_response)(bolt_request)
 
             return _to_django_response(bolt_resp)
 
@@ -733,8 +820,9 @@ class DjangoMiddlewareStack:
 
         return chain
 
-    def _build_compatibility_chain(self) -> Callable:
+    def _build_compatibility_chain(self, get_response: Callable | None = None) -> Callable:
         """Build correctness-first chain for mixed hook + __call__ middleware."""
+        get_response = self.get_response if get_response is None else get_response
 
         async def terminal(django_request):
             ctx = _request_context.get()
@@ -764,14 +852,14 @@ class DjangoMiddlewareStack:
                 # process_view can set request attributes for the handler.
                 _sync_request_attributes(django_request, bolt_request)
 
-            bolt_response = await self.get_response(bolt_request)
+            bolt_response = await get_response(bolt_request)
             return _to_django_response(bolt_response)
 
         chain = terminal
 
-        for middleware_class in reversed(self.middleware_classes):
-            if self._has_hook_methods(middleware_class):
-                entry = self._create_hook_entry(middleware_class)
+        for kind, item in reversed(self._middleware_plan().ordered_layers):
+            if kind == "hook":
+                entry = item
                 next_layer = chain
 
                 async def hook_layer(django_request, *, _entry=entry, _next=next_layer):
@@ -803,6 +891,7 @@ class DjangoMiddlewareStack:
                 chain = hook_layer
                 continue
 
+            middleware_class = item
             next_layer = chain
 
             if _needs_event_loop(middleware_class):
@@ -843,26 +932,40 @@ class DjangoMiddlewareStack:
         """Run the complete Django stack in one request-owned sync context."""
         return await _run_request_affine(self._call, request)
 
-    async def _call(self, request: Request, django_request: HttpRequest | None = None) -> Response:
+    async def _call(
+        self,
+        request: Request,
+        django_request: HttpRequest | None = None,
+        bound: _BoundChain | None = None,
+    ) -> Response:
         """
         Process request through the Django middleware stack.
 
         1. Convert the Bolt request to a Django request one time, unless the
            caller already built it.
-        2. Select the path:
+        2. Use ``bound`` (a :class:`_BoundChain` built by :meth:`_build_bound_chain`),
+           or the chain applied by :meth:`_create_middleware_instance`.
+        3. Select the path:
            a. Hook and ``__call__`` middleware together: the compatibility chain.
            b. Hook middleware only: the request phase, the handler, the response phase.
               A phase with a third-party hook runs on the thread of the request.
            c. ``__call__`` middleware only: one sync chain on the thread of the request.
               A stack with an async-only middleware uses the compatibility chain (a).
-        3. Convert the Django response to a Bolt response one time.
+        4. Convert the Django response to a Bolt response one time.
         """
         # 1. Single Bolt→Django conversion
         if django_request is None:
             django_request = _to_django_request(request)
 
+        if bound is None:
+            bound = self._bound_chain
+        if bound is None:
+            bound = self._build_bound_chain(self.get_response)
+
+        get_response = bound.get_response
+
         # Mixed hook + call-only path: strict-order compatibility mode.
-        if self._compatibility_chain is not None:
+        if bound.compatibility_chain is not None:
             ctx = {
                 "bolt_request": request,
                 "django_request": django_request,
@@ -870,29 +973,29 @@ class DjangoMiddlewareStack:
             }
             token = _request_context.set(ctx)
             try:
-                django_response = await self._compatibility_chain(django_request)
+                django_response = await bound.compatibility_chain(django_request)
             finally:
                 _request_context.reset(token)
             return _to_bolt_response(django_response)
 
         # Hook-only path. A phase with a third-party hook uses one thread hop,
         # because that hook can block. All other phases run direct.
-        if self._ordered_hook_middleware:
+        if bound.ordered_hook_middleware:
             inline = in_lane_mode()
-            if inline or self._request_phase_async is None:
+            if inline or bound.request_phase_async is None:
                 django_response, entered = self._run_request_phase(django_request, request)
             else:
-                django_response, entered = await self._request_phase_async(django_request, request)
+                django_response, entered = await bound.request_phase_async(django_request, request)
             if django_response is None:
-                django_response = _to_django_response(await self.get_response(request))
-            if inline or self._response_phase_async is None:
+                django_response = _to_django_response(await get_response(request))
+            if inline or bound.response_phase_async is None:
                 django_response = self._run_response_phase(django_request, django_response, entered)
             else:
-                django_response = await self._response_phase_async(django_request, django_response, entered)
+                django_response = await bound.response_phase_async(django_request, django_response, entered)
             return _to_bolt_response(django_response)
 
         # __call__-only path (no hook middleware).
-        if self._call_middleware_chain_async is not None:
+        if bound.call_middleware_chain_async is not None:
             ctx = {
                 "bolt_request": request,
                 "django_request": django_request,
@@ -900,15 +1003,15 @@ class DjangoMiddlewareStack:
             token = _request_context.set(ctx)
             try:
                 if in_lane_mode():
-                    django_response = self._call_middleware_chain(django_request)
+                    django_response = bound.call_middleware_chain(django_request)
                 else:
-                    django_response = await self._call_middleware_chain_async(django_request)
+                    django_response = await bound.call_middleware_chain_async(django_request)
             finally:
                 _request_context.reset(token)
             return _to_bolt_response(django_response)
 
         # No middleware classes configured in the stack.
-        return await self.get_response(request)
+        return await get_response(request)
 
     async def run_with_view(self, request: Request, view: Callable[[HttpRequest], Any]) -> MiddlewareResponse:
         """Run this stack around ``view(django_request)`` and return its response.
@@ -917,9 +1020,9 @@ class DjangoMiddlewareStack:
         it sees the session, the user and the messages that middleware set. The
         error-page helper uses this to render a template in a normal Django flow.
 
-        This method binds the stack's ``get_response``. Do not call it on a
-        stack that is serving another request; the error-page helper clones the
-        API stack and runs the clone.
+        Builds a per-call :class:`_BoundChain` WITHOUT mutating ``self``. Safe on
+        an API stack that is serving other requests concurrently; reuses the
+        spawned-once :class:`_MiddlewarePlan`. No ``middleware_classes`` cloning.
         """
         django_request = _to_django_request(request)
 
@@ -929,7 +1032,7 @@ class DjangoMiddlewareStack:
                 result = await result
             return _to_django_response(result)
 
-        self._create_middleware_instance(terminal)
+        bound = self._build_bound_chain(terminal)
 
         # process_view gets the view of the render, as Django gives it the
         # route view. Keep the value that the route set, if any.
@@ -938,7 +1041,7 @@ class DjangoMiddlewareStack:
         previous_view_func = state.get("_view_func")
         state["_view_func"] = view
         try:
-            response = await self._call(request, django_request)
+            response = await self._call(request, django_request, bound=bound)
         finally:
             if had_view_func:
                 state["_view_func"] = previous_view_func
@@ -990,8 +1093,6 @@ def _to_django_request(request: Request) -> HttpRequest:
     if not cookies:
         cookie_header = request.headers.get("cookie")
         if cookie_header:
-            from django.http.cookie import parse_cookie
-
             cookies = parse_cookie(cookie_header)
     django_request.COOKIES = cookies
 

@@ -37,7 +37,7 @@ from ._kwargs import (
     extract_response_metadata,
     field_has_upload_file,
 )
-from ._view_context import _current_action, _current_request
+from ._view_context import _current_action, _current_api, _current_request
 from .admin.routes import AdminRouteRegistrar
 from .analysis import analyze_dependency_tree, analyze_handler
 from .auth import register_auth_backend
@@ -3009,7 +3009,9 @@ class BoltAPI:
         """
         if self._error_formatter is None:
             return None
-        return functools.partial(render_core_error, self._error_formatter)
+        # Pass the originating API so render_core_error can set `_current_api`
+        # for render_error_template(middleware=True);
+        return functools.partial(render_core_error, self._error_formatter, api=self)
 
     def _describe_lane_affinity_error(self, error: LaneAffinityError, handler: Callable, handler_id: int) -> None:
         """Add the route and the handler to the message. In dev mode, log the fix one time per route.
@@ -3391,6 +3393,7 @@ class BoltAPI:
             request: The request dictionary
             handler_id: Handler ID to lookup original API (for merged APIs)
         """
+        _api_token = None
         try:
             # 1. Direct metadata access using handler_id (int key is faster than callable key)
             # Integer hashing is O(1) with minimal overhead vs callable hashing
@@ -3420,6 +3423,9 @@ class BoltAPI:
             # registered the route, and for its router and route Python middleware.
             # A merged API keeps the middleware chain of that API (Litestar-style).
             middleware_api = meta["_middleware_api"]
+            # Track originating API for render_error_template(middleware=True).
+            # Active during error handling, reset in `finally`.
+            _api_token = _current_api.set(middleware_api or self._handler_api_map.get(handler_id) or self)
             if middleware_api is not None:
                 return await self._dispatch_with_middleware(handler, request, middleware_api, meta)
             # Fast path: no middleware, execute pre-compiled handler executor directly.
@@ -3435,6 +3441,8 @@ class BoltAPI:
             _drop_broken_connections_after_error()
             return await self._resolve_error_response(self._handle_generic_exception(e, request=request))
         finally:
+            if _api_token is not None:
+                _current_api.reset(_api_token)
             # Auto-cleanup UploadFiles to prevent resource leaks
             # Only runs for handlers with file uploads (optimization: skip for 95%+ of requests)
             if meta["has_file_uploads"]:
@@ -3470,6 +3478,12 @@ class BoltAPI:
         if meta["can_lane_dispatch"]:
             return run_on_request_lane(self._dispatch, handler, request, handler_id)
 
+        # Track the originating API for render_error_template(middleware=True).
+        # `_dispatch` does this for the lane/async paths; the plain sync path
+        # must do it too, so a sync error formatter sees the same API.
+        _api_token = _current_api.set(
+            meta["_middleware_api"] or self._handler_api_map.get(handler_id) or self
+        )
         try:
             # Lazy user loading: only set when auth context has a user_id.
             # Skip setting user=None — PyRequest.user getter already returns None.
@@ -3491,6 +3505,7 @@ class BoltAPI:
             _drop_broken_connections_after_error()
             return self._handle_generic_exception(e, request=request)
         finally:
+            _current_api.reset(_api_token)
             if meta["has_file_uploads"]:
                 upload_files = request.state.get("_upload_files", [])
                 for upload in upload_files:

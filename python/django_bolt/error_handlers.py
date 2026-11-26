@@ -18,6 +18,7 @@ from typing import Any
 import msgspec
 
 from . import _json
+from ._view_context import _current_api
 from .exceptions import (
     HTTPException,
     RequestValidationError,
@@ -797,6 +798,8 @@ def render_core_error(
     request: Any,
     exception: BaseException | None,
     reason: str | None,
+    *,
+    api: Any | None = None,
 ) -> ErrorFormatResult | Coroutine[Any, Any, ErrorFormatResult]:
     """Format an error response of the Rust core. Rust calls this only on an error.
 
@@ -807,6 +810,11 @@ def render_core_error(
     typed body. Then Rust sends its default response. With an async formatter,
     the result is a coroutine that yields that result. Rust awaits it on the
     event loop of the worker.
+
+    ``api`` is the originating ``BoltAPI`` (from ``_rust_error_renderer``); set
+    ``_current_api`` so ``render_error_template(middleware=True)`` can reuse the
+    API's ``DjangoMiddlewareStack``. For a Rust core 404/401 there is no matched
+    route, so ``api`` is the server ``merged_api``/ ``api``.
     """
     if exception is not None:
         if isinstance(exception, HTTPException) and exception.body is not None:
@@ -821,10 +829,25 @@ def render_core_error(
             headers=dict(headers),
             extra=_json.decode(extra_json) if extra_json is not None else None,
         )
-    parts = render_error(formatter, error, request)
-    if inspect.isawaitable(parts):
-        return _log_reason_after_await(parts, error, reason)
-    return _log_reason(parts, error, reason)
+
+    if inspect.isawaitable(parts := render_error(formatter, error, request)):
+        return _render_core_error_awaitable(parts, error, reason, api)
+    token = _current_api.set(api)
+    try:
+        return _log_reason(parts, error, reason)
+    finally:
+        _current_api.reset(token)
+
+
+async def _render_core_error_awaitable(
+    parts: Any, error: BoltError, reason: str | None, api: Any | None
+) -> ErrorFormatResult:
+    """Await an async formatter with `_current_api` set, in one coroutine context."""
+    token = _current_api.set(api)
+    try:
+        return _log_reason(await parts, error, reason)
+    finally:
+        _current_api.reset(token)
 
 
 def _log_reason(parts: ErrorFormatResult, error: BoltError, reason: str | None) -> ErrorFormatResult:
@@ -835,8 +858,3 @@ def _log_reason(parts: ErrorFormatResult, error: BoltError, reason: str | None) 
             # The default body told the reason, and the formatter replaced it.
             logger.error("Internal Server Error: %s", reason)
     return parts
-
-
-async def _log_reason_after_await(parts: Any, error: BoltError, reason: str | None) -> ErrorFormatResult:
-    """Finish the formatted result of an async formatter, and log it."""
-    return _log_reason(await parts, error, reason)

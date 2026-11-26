@@ -433,10 +433,7 @@ An error formatter can render a Django template. Use `render_error_template()` t
 
 ```python
 from django_bolt import BoltAPI
-from django_bolt.middleware import get_django_middleware_stack
 from django_bolt.shortcuts import render_error_template
-
-api = None  # assigned below; the formatter reads it at call time
 
 
 async def error_pages(error, request):
@@ -445,7 +442,6 @@ async def error_pages(error, request):
         f"errors/{error.status}.html",
         {"error": error},
         error=error,
-        middleware=get_django_middleware_stack(api),
     )
 
 
@@ -463,12 +459,14 @@ The formatter must be async, because the helper awaits the middleware. With an a
 
 `middleware` can be:
 
-- a `DjangoMiddlewareStack` from `get_django_middleware_stack(api)`, to reuse the middleware of that API (recommended);
-- `True`, to use `settings.MIDDLEWARE`;
-- `False` or `None`, to render without middleware;
-- a list of middleware classes or dotted paths.
+- `True` (the default), to reuse the `DjangoMiddlewareStack` of the API that serves the request. If the API has no Django middleware, the page renders without middleware;
+- `False` or `None`, to render without middleware. The two values are identical;
+- a `DjangoMiddlewareStack`, to use that stack;
+- a list of middleware classes or dotted paths, to build a stack.
 
-The helper clones the stack before it binds the template view. The API's stack is already bound to its routes, so the error page never changes it or the requests in flight.
+There is no fallback to `settings.MIDDLEWARE`. `BoltAPI(django_middleware=True)` already loads `settings.MIDDLEWARE` into the API stack.
+
+The helper does not clone or rebind the API stack. It builds a short chain for the template view on each call. The middleware instances are spawned one time for the stack, as in a normal request. The API's stack stays bound to its routes.
 
 The middleware runs a second time for an error that Python raised, because the route already ran it. Session, authentication and messages are safe to run again. A middleware with a side effect, such as an audit log or a request counter, sees the error request twice. Pass a shorter list, or `middleware=False`, to leave such middleware out. A 404 for an unknown route has not run the middleware before, so it needs this pass.
 
@@ -476,7 +474,7 @@ If the middleware returns its own response, that response wins, as in Django. Fo
 
 An error page needs middleware for `user`, `messages`, `session` and `{% csrf_token %}`. Without middleware, Django's `auth` and `messages` context processors can raise, because their middleware did not set the request attributes.
 
-With more than one API, capture the stack of the API that configures `django_middleware`. `runbolt` and `mount()` share one formatter, and a core 404 or 401 does not name the API that would have served the path. Route-level Django middleware is not part of the API stack; add it to the list if the error page needs it.
+A route error uses the API that registered the route, also after `mount()`. A 404 or 401 from the Rust core has no route. It uses the API that `runbolt` serves. If that API has no Django middleware, pass an explicit stack or a list. Route-level Django middleware is not part of the API stack; add it to the list if the error page needs it.
 
 ### OpenAPI schema
 

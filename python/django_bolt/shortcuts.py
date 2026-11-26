@@ -4,8 +4,17 @@ from typing import TYPE_CHECKING, Any
 
 from django.http import HttpResponse
 from django.template import loader
+from django.utils.module_loading import import_string
 
+from ._view_context import _current_api
 from .enums import MediaType
+from .middleware.django_adapter import (
+    DjangoMiddleware,
+    DjangoMiddlewareStack,
+    _to_bolt_response,
+    _to_django_request,
+)
+from .middleware.django_loader import get_django_middleware_stack
 from .middleware_response import _BODY_BYTES
 from .responses import Response
 
@@ -43,27 +52,33 @@ def render(
 
 
 def _resolve_middleware(middleware: Any):
-    """Return a fresh DjangoMiddlewareStack for the error render, or None.
-
-    A stack of the API is cloned: the API stack is bound to the route chain, and
-    binding it again for an error would change it for the requests in flight.
     """
-    from .middleware.django_adapter import DjangoMiddleware, DjangoMiddlewareStack
-    from .middleware.django_loader import load_django_middleware
+    Return a ``DjangoMiddlewareStack`` for the error render, or None.
 
+    - ``middleware=False`` / ``middleware=None`` -> no middleware.
+    - ``middleware=True`` -> reuse the originating ``BoltAPI``'s
+      ``DjangoMiddlewareStack`` (read lazily via the ``_current_api`` ContextVar).
+      If the API has no Django middleware -> no middleware. NO ``settings.MIDDLEWARE``
+      fallback. ``settings.MIDDLEWARE`` can still arrive if
+      ``BoltAPI(django_middleware=True)`` which loads it into ``api._middleware``.
+    - ``middleware=<DjangoMiddlewareStack>`` -> custom stack.
+    - ``middleware=[...]`` -> explicit classes/dotted paths.
+
+    No cloning ``middleware_classes``. No per-call re-spawn. ``render_error_template``
+    stays stateless. ``DjangoMiddlewareStack`` builds a per-call ``_BoundChain``
+    without mutating the API's stack. ``render_error_template`` itself stores nothing
+    across calls.
+    """
     if middleware is False or middleware is None:
         return None
 
     if middleware is True:
-        stacks = load_django_middleware(True)
-        return stacks[0] if stacks else None
+        return get_django_middleware_stack(_current_api.get())
 
     if isinstance(middleware, DjangoMiddlewareStack):
-        return DjangoMiddlewareStack(list(middleware.middleware_classes))
+        return middleware
 
     if isinstance(middleware, (list, tuple)):
-        from django.utils.module_loading import import_string
-
         classes = []
         for entry in middleware:
             if isinstance(entry, DjangoMiddleware):
@@ -131,8 +146,6 @@ def _response_from_middleware(response) -> Response:
 
 def _render_without_middleware(request, view) -> Response:
     """Render the template with a Django request, but no middleware."""
-    from .middleware.django_adapter import _to_bolt_response, _to_django_request
-
     django_request = _to_django_request(request)
     return _response_from_middleware(_to_bolt_response(view(django_request)))
 
@@ -160,10 +173,12 @@ async def render_error_template(
         context: The template context. ``error`` is added when it is not there.
         error: The error, for the context and the default status.
         status: The status of the response. Defaults to ``error.status``.
-        middleware: ``True`` for ``settings.MIDDLEWARE``, ``False`` or ``None``
-            for no middleware, a ``DjangoMiddlewareStack`` of the API to reuse,
-            or a list of middleware classes or dotted paths. The API stack is
-            cloned, never bound again.
+        middleware: ``True`` (default) reuses the originating ``BoltAPI``'s
+            ``DjangoMiddlewareStack``; if it has no Django middleware, no
+            middleware runs. ``False`` or ``None`` for no middleware; a
+            ``DjangoMiddlewareStack`` to use a custom stack; or a list of
+            middleware classes or dotted paths. No ``settings.MIDDLEWARE``
+            fallback; no cloning; nothing is rebound.
         using: The template engine, as in ``render_to_string()``.
 
     Returns:

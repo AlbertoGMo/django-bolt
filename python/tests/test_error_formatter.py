@@ -627,10 +627,6 @@ _RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, 
         pytest.param(
             lambda _error, _request: JSON({"kind": "x"}, status_code=204), _STATUS_RANGE + "204", id="status-204"
         ),
-        # 3xx is now valid (middleware may redirect).
-        pytest.param(
-            lambda _error, _request: JSON({"kind": "x"}, status_code=302), _STATUS_RANGE + "302", id="status-302"
-        ),
         pytest.param(
             lambda _error, _request: JSON({"kind": "x"}, status_code=1000), _STATUS_RANGE + "1000", id="status-1000"
         ),
@@ -654,6 +650,17 @@ def test_broken_formatter_logs_and_sends_the_default_error(formatter, reason, ca
     ]
     # logger.exception() adds the exception of the formatter to each record. The text tells the fix.
     assert str(failures[0].exc_info[1]) == reason
+
+
+def test_three_xx_formatter_result_is_kept():
+    """A formatter may redirect. Django middleware can return a 302."""
+    api = _routes(BoltAPI(error_formatter=lambda _error, _request: JSON({"kind": "x"}, status_code=302)))
+
+    with TestClient(api) as client:
+        response = client.get("/nowhere")
+
+    assert response.status_code == 302
+    assert response.json() == {"kind": "x"}
 
 
 def test_file_response_errors_reach_the_formatter(tmp_path):
