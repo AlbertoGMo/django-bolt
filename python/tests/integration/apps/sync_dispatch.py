@@ -9,7 +9,7 @@ this code; the routes are intentionally spread across the wire shapes:
 
 - default-status JSON (bare-bytes wire)
 - route-level status_code=201 JSON (bare-bytes wire with per-route status)
-- PlainText (tuple wire)
+- PlainTextResponse (tuple wire)
 - required path param + optional query params (Rust arg prebinding)
 """
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 
 from django_bolt import BoltAPI
-from django_bolt.responses import PlainText
+from django_bolt.responses import PlainTextResponse
 
 api = BoltAPI()
 
@@ -44,7 +44,7 @@ async def created():
 @api.get("/text")
 def text():
     """Sync handler, non-JSON response → tuple wire with plaintext meta."""
-    return PlainText("hello-sync")
+    return PlainTextResponse("hello-sync")
 
 
 @api.get("/items/{item_id}")

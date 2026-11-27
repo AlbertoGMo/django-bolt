@@ -4,7 +4,7 @@ import msgspec
 
 from django_bolt import BoltAPI
 from django_bolt.decorators import action
-from django_bolt.responses import JSON, Response
+from django_bolt.responses import JSONResponse, Response
 from django_bolt.testing import TestClient
 from django_bolt.views import APIView, ViewSet
 
@@ -127,7 +127,7 @@ def test_validate_response_view_and_viewset_inheritance():
 def test_return_annotation_validates_only_the_default_status():
     """The return annotation describes the body of the default status.
 
-    A ``JSON`` or ``Response`` with another status code carries a different
+    A ``JSONResponse`` or ``Response`` with another status code carries a different
     body, such as a field error map. Bolt encodes it as-is.
     """
     api = BoltAPI()
@@ -135,17 +135,17 @@ def test_return_annotation_validates_only_the_default_status():
     @api.post("/items", status_code=201)
     async def create_item(flag: str = "ok") -> Item:
         if flag == "bad":
-            return JSON({"price": ["Must be positive."]}, status_code=400)
+            return JSONResponse({"price": ["Must be positive."]}, status_code=400)
         if flag == "response":
             return Response({"price": ["Must be positive."]}, status_code=422)
         if flag == "wrong":
-            return JSON({"name": "no-price"}, status_code=201)
-        return JSON({"name": "x", "price": 1.0}, status_code=201)
+            return JSONResponse({"name": "no-price"}, status_code=201)
+        return JSONResponse({"name": "x", "price": 1.0}, status_code=201)
 
     @api.get("/sync-items")
     def sync_item(flag: str = "ok") -> Item:
         if flag == "bad":
-            return JSON({"price": ["Must be positive."]}, status_code=400)
+            return JSONResponse({"price": ["Must be positive."]}, status_code=400)
         return Response({"name": "x", "price": 1.0})
 
     with TestClient(api) as client:

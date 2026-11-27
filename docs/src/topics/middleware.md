@@ -378,7 +378,7 @@ api = BoltAPI(django_middleware={
 Django middleware can return a Bolt response from `process_request()`, `process_view()`, `process_response()`, or `__call__()`.
 
 ```python
-from django_bolt.responses import Redirect
+from django_bolt.responses import RedirectResponse
 
 
 class LegacyUrlMiddleware:
@@ -387,11 +387,11 @@ class LegacyUrlMiddleware:
 
     def process_request(self, request):
         if request.path == "/old":
-            return Redirect("/new", status_code=301)
+            return RedirectResponse("/new", status_code=301)
         return None
 ```
 
-Bolt accepts `Redirect`, `HTML`, `PlainText`, `JSON`, `Response`, `File`, `FileResponse`, `StreamingResponse`, and `MiddlewareResponse`. A Django `HttpResponse` passes through unchanged.
+Bolt accepts every `BoltResponse` subclass. This includes `RedirectResponse`, `HTMLResponse`, `PlainTextResponse`, `JSONResponse`, `Response`, `BufferedFileResponse`, `FileResponse`, `StreamingResponse`, and `MiddlewareResponse`. A Django `HttpResponse` passes through unchanged.
 
 For compatibility, Bolt converts the Bolt response to a Django `HttpResponse` before the next middleware runs. This keeps the middleware chain intact, so the next middleware in the chain can read or change headers and cookies. This lets you write custom middleware that returns native Bolt responses inside a standard Django middleware stack. The status, headers, cookies, content type, and body stay. File and stream bodies keep their transport metadata.
 

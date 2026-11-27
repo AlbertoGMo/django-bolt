@@ -159,13 +159,13 @@ async def run_view_with_middleware(
     ``HttpRequest`` and any ``**kwargs`` forwarded here, and may be sync or
     async. ``view`` must NOT be a response class itself; wrap it in a
     ``def``/``async def`` that returns a response. It can return a Bolt
-    ``Response``, a Bolt ``JSON``/``HTML``/``PlainText``/``Redirect``, a Django
-    ``HttpResponse``, ``MiddlewareResponse``, or bytes. The returned value is
-    converted and, if middleware is present, run through Django middleware.
-    ``run_view_with_middleware`` always returns a plain Bolt ``Response``
-    (HTTP status, Content-Type, body, headers, cookies preserved); it does not
-    return a ``JSON``/``HTML`` instance. File or stream bodies are rejected
-    with ``TypeError("cannot return a file or a stream body")``.
+    ``BoltResponse``, a Django ``HttpResponse``, ``MiddlewareResponse``, or
+    bytes. The returned value is converted and, if middleware is present, run
+    through Django middleware. ``run_view_with_middleware`` always returns a
+    plain Bolt ``Response``. It preserves the HTTP status, Content-Type, body,
+    headers, and cookies. It does not return a ``JSONResponse`` or an
+    ``HTMLResponse`` instance. File or stream bodies are rejected with
+    ``TypeError("cannot return a file or a stream body")``.
 
     ``middleware`` has the same meaning as elsewhere:
     ``True`` (default) reuses the originating ``BoltAPI``'s

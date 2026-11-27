@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from django_bolt import JSON, BoltAPI
+from django_bolt import BoltAPI, JSONResponse
 from django_bolt.auth import (
     InMemoryRevocation,
     IsAuthenticated,
@@ -41,7 +41,7 @@ async def login():
 @api.post("/login-cookies")
 async def login_cookies():
     pair = create_token_pair(USER_ID, secret=SECRET)
-    response = JSON({"status": "ok"})
+    response = JSONResponse({"status": "ok"})
     return set_token_cookies(
         response,
         pair,

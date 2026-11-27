@@ -3,7 +3,7 @@ import time
 import pytest
 
 from django_bolt import BoltAPI
-from django_bolt.responses import File, FileResponse
+from django_bolt.responses import BufferedFileResponse, FileResponse
 from django_bolt.testing import TestClient
 
 
@@ -177,7 +177,7 @@ def test_file_performance_small_vs_large(tmp_path):
     print(f"Small file (100KB) - 100 requests: {elapsed:.3f}s ({100 / elapsed:.1f} RPS)")
 
 
-@pytest.mark.parametrize("response_class", [File, FileResponse])
+@pytest.mark.parametrize("response_class", [BufferedFileResponse, FileResponse])
 def test_file_with_an_unknown_extension_is_an_octet_stream(tmp_path, response_class):
     """A path with no known extension falls back to application/octet-stream."""
     blob = tmp_path / "blob"
@@ -203,7 +203,7 @@ def test_file_sends_its_filename_and_extra_headers(tmp_path):
 
     @api.get("/report")
     def get_report():
-        return File(str(report), filename="r.txt", headers={"X-Extra": "1"})
+        return BufferedFileResponse(str(report), filename="r.txt", headers={"X-Extra": "1"})
 
     with TestClient(api) as client:
         response = client.get("/report")
@@ -214,7 +214,7 @@ def test_file_sends_its_filename_and_extra_headers(tmp_path):
     assert response.content == b"report"
 
 
-@pytest.mark.parametrize("response_class", [File, FileResponse])
+@pytest.mark.parametrize("response_class", [BufferedFileResponse, FileResponse])
 def test_file_header_replaces_the_filename_disposition(tmp_path, response_class):
     """A content-disposition header replaces the one that the filename gives."""
     report = tmp_path / "report.txt"

@@ -572,7 +572,7 @@ A few things to notice:
 Django-Bolt supports multiple response types. Let's add some variety:
 
 ```python
-from django_bolt.responses import PlainText, HTML, Redirect
+from django_bolt.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 
 @api.get("/missions/{mission_id}/log")
@@ -590,12 +590,12 @@ Description: {mission.description or 'No description'}
 ================================
     """.strip()
 
-    return PlainText(log)
+    return PlainTextResponse(log)
 
 
 @api.get("/status-page")
 async def status_page():
-    return HTML("""
+    return HTMLResponse("""
         <html>
         <head><title>Mission Control</title></head>
         <body style="font-family: monospace; background: #000; color: #0f0; padding: 20px;">
@@ -609,7 +609,7 @@ async def status_page():
 
 @api.get("/go")
 async def go_to_dashboard():
-    return Redirect("/status-page")
+    return RedirectResponse("/status-page")
 ```
 
 - `/missions/1/log` — Plain text mission log
@@ -747,7 +747,7 @@ from django_bolt import BoltAPI, Request
 from django_bolt.exceptions import HTTPException, NotFound
 from django_bolt.openapi import OpenAPIConfig
 from django_bolt.param_functions import File, Form, Header, Query
-from django_bolt.responses import HTML, PlainText, Redirect
+from django_bolt.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from django_bolt.serializers import Serializer, field, field_validator
 from django_bolt.shortcuts import render
 
@@ -939,7 +939,7 @@ async def get_mission_log(mission_id: int):
         raise NotFound(detail=f"Mission {mission_id} not found") from exc
 
     log = f"=== MISSION LOG: {mission.name} ===\nStatus: {mission.status.upper()}"
-    return PlainText(log)
+    return PlainTextResponse(log)
 
 
 @api.post("/missions/{mission_id}/patch", tags=["missions"])
@@ -1005,12 +1005,12 @@ async def list_astronauts(mission_id: int) -> AstronautListResponse:
 
 @api.get("/status-page", tags=["status"])
 async def status_page():
-    return HTML("<h1>Mission Control: All Systems Operational</h1>")
+    return HTMLResponse("<h1>Mission Control: All Systems Operational</h1>")
 
 
 @api.get("/go", tags=["status"])
 async def go_to_dashboard():
-    return Redirect("/dashboard")
+    return RedirectResponse("/dashboard")
 
 
 @api.get("/dashboard", tags=["status"])

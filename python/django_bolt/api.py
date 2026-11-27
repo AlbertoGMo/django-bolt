@@ -88,7 +88,7 @@ from .openapi import (
 )
 from .openapi.routes import OpenAPIRouteRegistrar
 from .pagination import extract_pagination_item_type
-from .responses import JSON as _JSONResponse
+from .responses import JSONResponse as _JSONResponse
 from .router import Router
 from .serialization import (
     _BODY_BYTES,
@@ -1848,7 +1848,7 @@ class BoltAPI:
                             return await serialize_json_data(data, code)
                         return await entry["_default_response_handler"](data, status_code=code)
 
-                # JSON() with explicit status: pick schema by its status_code.
+                # JSONResponse() with explicit status: pick schema by its status_code.
                 if isinstance(result, _JSONResponse):
                     entry = _lookup(result.status_code)
                     return await entry["_response_type_handler"](result)
@@ -1870,7 +1870,7 @@ class BoltAPI:
                             return serialize_json_data_sync(data, code)
                         return entry["_default_response_handler_sync"](data, status_code=code)
 
-                # JSON() with explicit status: pick schema by its status_code.
+                # JSONResponse() with explicit status: pick schema by its status_code.
                 if isinstance(result, _JSONResponse):
                     entry = _lookup(result.status_code)
                     return entry["_response_type_handler_sync"](result)

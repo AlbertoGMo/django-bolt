@@ -20,7 +20,7 @@ from asgiref.sync import sync_to_async
 
 from django_bolt import BoltAPI, Request
 from django_bolt._json import decode as json_decode
-from django_bolt.responses import HTML, JSON, Redirect
+from django_bolt.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import consent, metadata, pkce, sessions, store, tokens
 from .config import AuthorizationServer
@@ -46,15 +46,15 @@ def _pick(src: dict[str, str]) -> dict[str, str]:
 
 
 # ── response helpers ────────────────────────────────────────────────────────────
-def _json_error(error: str, description: str | None = None, *, status: int = 400) -> JSON:
+def _json_error(error: str, description: str | None = None, *, status: int = 400) -> JSONResponse:
     body: dict[str, Any] = {"error": error}
     if description:
         body["error_description"] = description
-    return JSON(body, status_code=status, headers=_NO_STORE)
+    return JSONResponse(body, status_code=status, headers=_NO_STORE)
 
 
-def _html_error(message: str, *, status: int = 400) -> HTML:
-    return HTML(
+def _html_error(message: str, *, status: int = 400) -> HTMLResponse:
+    return HTMLResponse(
         f"<!doctype html><meta charset=utf-8><title>Authorization error</title><p>{escape(message)}</p>",
         status_code=status,
     )
@@ -88,7 +88,7 @@ def _redirect_error(
     description: str | None = None,
     *,
     iss: str | None = None,
-) -> Redirect:
+) -> RedirectResponse:
     params = {"error": error}
     if description:
         params["error_description"] = description
@@ -98,7 +98,7 @@ def _redirect_error(
         # RFC 9207: identify the issuer in every authorization response so
         # clients can detect mix-up attacks before redeeming the code.
         params["iss"] = iss
-    return Redirect(_append_query(redirect_uri, params), status_code=302)
+    return RedirectResponse(_append_query(redirect_uri, params), status_code=302)
 
 
 def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
@@ -110,7 +110,7 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
     def _apply_session_cookie(response: Any, session_key: str) -> Any:
         return response.set_cookie(sessions.session_cookie_name(), session_key, **sessions.session_cookie_kwargs())
 
-    def _token_response(access_token: str, scope: str, refresh_token: str | None = None) -> JSON:
+    def _token_response(access_token: str, scope: str, refresh_token: str | None = None) -> JSONResponse:
         body: dict[str, Any] = {
             "access_token": access_token,
             "token_type": "Bearer",
@@ -119,9 +119,9 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
         }
         if refresh_token:
             body["refresh_token"] = refresh_token
-        return JSON(body, headers=_NO_STORE)
+        return JSONResponse(body, headers=_NO_STORE)
 
-    async def _validate_authorize(p: dict[str, str]) -> HTML | Redirect | dict:
+    async def _validate_authorize(p: dict[str, str]) -> HTMLResponse | RedirectResponse | dict:
         """Validate the authorize request. Returns the client dict on success, or an error
         response. Errors before the redirect_uri is verified are shown inline (never
         redirected — open-redirect guard); after, they redirect back to the client."""
@@ -169,7 +169,7 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
     as_metadata_doc = metadata.authorization_server_metadata(server)
 
     async def _as_metadata(request: Request):
-        return JSON(as_metadata_doc)
+        return JSONResponse(as_metadata_doc)
 
     # ── GET {prefix}/authorize ───────────────────────────────────────────────────
     async def _authorize_get(request: Request):
@@ -180,11 +180,11 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
         client = result
         user = await server.resolve_user(request)
         if user is None:
-            return HTML(server.render_login(p))
+            return HTMLResponse(server.render_login(p))
         # Never issue a code from a CSRF-able GET. Even with auto_consent, an already
         # signed-in user must approve via the Origin-checked POST below, so an attacker
         # can't mint a victim-scoped code by luring the victim to an /authorize GET URL.
-        return HTML(server.render_consent(p, client_name=client.get("client_name", ""), username=user["username"]))
+        return HTMLResponse(server.render_consent(p, client_name=client.get("client_name", ""), username=user["username"]))
 
     # ── POST {prefix}/authorize ──────────────────────────────────────────────────
     async def _authorize_post(request: Request):
@@ -200,18 +200,18 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
         if form.get("username") is not None:  # login submission
             login = await server.authenticate(form.get("username", ""), form.get("password", ""))
             if login is None:
-                return HTML(server.render_login(p, error="Invalid username or password"))
+                return HTMLResponse(server.render_login(p, error="Invalid username or password"))
             user = {"user_id": login["user_id"], "username": login["username"]}
             if server.auto_consent:
                 return await _issue_code_redirect(p, client, user, session_key=login["session_key"])
-            resp = HTML(server.render_consent(p, client_name=client.get("client_name", ""), username=user["username"]))
+            resp = HTMLResponse(server.render_consent(p, client_name=client.get("client_name", ""), username=user["username"]))
             return _apply_session_cookie(resp, login["session_key"])
 
         decision = form.get("decision")
         if decision is not None:  # consent submission
             user = await server.resolve_user(request)
             if user is None:
-                return HTML(server.render_login(p, error="Session expired — sign in again"))
+                return HTMLResponse(server.render_login(p, error="Session expired — sign in again"))
             if decision != "approve":
                 return _redirect_error(
                     p["redirect_uri"],
@@ -308,7 +308,7 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
             scope=body.get("scope", ""),
             application_type=application_type,
         )
-        return JSON(
+        return JSONResponse(
             {
                 "client_id": client["client_id"],
                 "client_name": client["client_name"],
@@ -327,7 +327,7 @@ def register_oauth_endpoints(api: BoltAPI, server: AuthorizationServer) -> None:
         token = _form(request).get("token")
         if token:
             await store.revoke_refresh_token(token)
-        return JSON({}, headers=_NO_STORE)
+        return JSONResponse({}, headers=_NO_STORE)
 
     # ── registration ─────────────────────────────────────────────────────────────
     api.get(WELL_KNOWN_AUTHORIZATION_SERVER, auth=[], guards=[])(_as_metadata)

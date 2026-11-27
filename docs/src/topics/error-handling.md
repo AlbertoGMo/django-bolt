@@ -360,7 +360,7 @@ An error with field errors also has `"errors"`, a list of `{"loc", "msg", "type"
 
 ### Your own formatter
 
-A formatter gets a `BoltError` and the request. It returns a `Response`, `JSON`, `PlainText` or `HTML`:
+A formatter gets a `BoltError` and the request. It returns a `Response`, `JSONResponse`, `PlainTextResponse` or `HTMLResponse`:
 
 ```python
 from django_bolt import BoltAPI
@@ -395,7 +395,7 @@ api = BoltAPI(error_formatter=format_error)
 | `bad_request` | 400 | Too many headers, a header that is too large, a body that Bolt cannot read, or a Django `SuspiciousOperation`, such as `DisallowedHost` |
 | `not_authenticated` | 401 | A guard, or an `HTTPException(401)` |
 | `forbidden` | 403 | A guard, the CSRF origin check of Bolt, `PermissionDenied`, a `FileResponse` outside `BOLT_ALLOWED_FILE_PATHS` or an `HTTPException(403)` |
-| `not_found` | 404 | No route, Django's `Http404` (also from `get_object_or_404`), a `FileResponse` or a `File` whose path names no regular file, or an `HTTPException(404)` |
+| `not_found` | 404 | No route, Django's `Http404` (also from `get_object_or_404`), a `FileResponse` or a `BufferedFileResponse` whose path names no regular file, or an `HTTPException(404)` |
 | `payload_too_large` | 413 | A body over `BOLT_MAX_UPLOAD_SIZE` |
 | `validation` | 422 | A value that fails validation, in Rust or in Python |
 | `rate_limited` | 429 | A rate limit |
@@ -470,7 +470,7 @@ The helper does not clone or rebind the API stack. It builds a short chain for t
 
 The middleware runs a second time for an error that Python raised, because the route already ran it. Session, authentication and messages are safe to run again. A middleware with a side effect, such as an audit log or a request counter, sees the error request twice. Pass a shorter list, or `middleware=False`, to leave such middleware out. A 404 for an unknown route has not run the middleware before, so it needs this pass.
 
-If the middleware returns its own response, that response wins, as in Django. For example, `CsrfViewMiddleware` can answer a `POST` with a 403, and `CommonMiddleware` can redirect with a 301. The formatter may therefore return a 3xx status. Middleware can also return a Bolt response, such as `Redirect`. For compatibility, Bolt converts it to a Django response before the next middleware in the chain runs. This keeps the chain intact. `run_view_with_middleware()` still returns a plain `Response`. It does not support file or stream bodies. When the template or the middleware raises an error, Bolt logs it and sends the default error response.
+If the middleware returns its own response, that response wins, as in Django. For example, `CsrfViewMiddleware` can answer a `POST` with a 403, and `CommonMiddleware` can redirect with a 301. The formatter may therefore return a 3xx status. Middleware can also return a Bolt response, such as `RedirectResponse`. For compatibility, Bolt converts it to a Django response before the next middleware in the chain runs. This keeps the chain intact. `run_view_with_middleware()` still returns a plain `Response`. It does not support file or stream bodies. When the template or the middleware raises an error, Bolt logs it and sends the default error response.
 
 An error page needs middleware for `user`, `messages`, `session` and `{% csrf_token %}`. Without middleware, Django's `auth` and `messages` context processors can raise, because their middleware did not set the request attributes.
 
@@ -504,38 +504,38 @@ response = await run_view_with_middleware(
 
 #### What `view` can return
 
-`view` must be a **request-to-response callable**. It must **not** be the response class itself. Pass a `def`/`async def` that returns a response, not `view=JSON` or `view=HTML`.
+`view` must be a **request-to-response callable**. It must **not** be the response class itself. Pass a `def`/`async def` that returns a response, not `view=JSONResponse` or `view=HTMLResponse`.
 
 A view can return any of these. They are converted, run through Django middleware, and returned as a plain Bolt `Response`:
 
 | `view` returns | Notes |
 |----------------|-------|
 | `django.http.HttpResponse` | Django response passthrough |
-| `django_bolt.responses.Response` | Bolt base response |
-| `django_bolt.responses.JSON` | JSON; `JSON(data, status_code=..., headers=...)` |
-| `django_bolt.responses.HTML` | HTML; `HTML(html, status_code=..., headers=...)` |
-| `django_bolt.responses.PlainText` | Plain text |
-| `django_bolt.responses.Redirect` | Redirect (a 3xx is valid) |
-| `django_bolt.responses.MiddlewareResponse` | Bolt middleware response |
+| `django_bolt.responses.Response` | Bolt generic response |
+| `django_bolt.responses.JSONResponse` | JSON; `JSONResponse(data, status_code=..., headers=...)` |
+| `django_bolt.responses.HTMLResponse` | HTML; `HTMLResponse(html, status_code=..., headers=...)` |
+| `django_bolt.responses.PlainTextResponse` | Plain text |
+| `django_bolt.responses.RedirectResponse` | Redirect (a 3xx is valid) |
+| `django_bolt.middleware_response.MiddlewareResponse` | Bolt middleware response |
 | `bytes` | Raw body |
 
-`run_view_with_middleware()` always returns a **`django_bolt.responses.Response`**. It does not return a `JSON`/`HTML` instance. HTTP status, `Content-Type`, body, headers, and cookies are preserved.
+`run_view_with_middleware()` always returns a **`django_bolt.responses.Response`**. It does not return a `JSONResponse` or `HTMLResponse` instance. HTTP status, `Content-Type`, body, headers, and cookies are preserved.
 
-**Not supported:** `view=JSON` or `view=HTML` as the callable. `JSON` takes `data`, `HTML` takes `html`; neither takes a `request`. `view=` must be a callable. **Not supported for output:** `File`, `FileResponse`, `StreamingResponse`, or any file/stream body; `_to_django_response` accepts them but `_response_from_middleware` raises `TypeError("cannot return a file or a stream body")`.
+**Not supported:** `view=JSONResponse` or `view=HTMLResponse` as the callable. `JSONResponse` takes `data`, `HTMLResponse` takes `html`; neither takes a `request`. `view=` must be a callable. **Not supported for output:** `BufferedFileResponse`, `FileResponse`, `StreamingResponse`, or any file/stream body; `_to_django_response` accepts them but `_response_from_middleware` raises `TypeError("cannot return a file or a stream body")`.
 
-**`JSON` / `HTML` view example** — no lambda; wrap the constructor in a named view:
+**`JSONResponse` / `HTMLResponse` view example** — no lambda; wrap the constructor in a named view:
 
 ```python
-from django_bolt.responses import HTML, JSON
+from django_bolt.responses import HTMLResponse, JSONResponse
 from django_bolt.shortcuts import run_view_with_middleware
 
 
 def json_view(django_request, kind="not_found", status_code=404):
-    return JSON({"kind": kind}, status_code=status_code)   # Bolt JSON response
+    return JSONResponse({"kind": kind}, status_code=status_code)  # Bolt JSON response
 
 
 def html_view(django_request, kind="not_found", status_code=404):
-    return HTML(f"<h1>{kind}</h1>", status_code=status_code)  # Bolt HTML response
+    return HTMLResponse(f"<h1>{kind}</h1>", status_code=status_code)  # Bolt HTML response
 
 
 # inside a handler or error formatter that has `request`:

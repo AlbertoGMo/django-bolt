@@ -27,7 +27,7 @@ from .exceptions import (
     ResponseValidationError,
     ValidationException,
 )
-from .responses import HTML, JSON, PlainText, Response
+from .responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from .serialization import _render_response_body
 
 logger = logging.getLogger(__name__)
@@ -628,16 +628,19 @@ def _response_parts(
     A redirect is the response of middleware, so the error headers do not
     follow it.
     """
-    if isinstance(response, JSON):
+    if isinstance(response, JSONResponse):
         content_type, body = "application/json", response.to_bytes()
-    elif isinstance(response, PlainText):
+    elif isinstance(response, PlainTextResponse):
         content_type, body = "text/plain; charset=utf-8", response.to_bytes()
-    elif isinstance(response, HTML):
+    elif isinstance(response, HTMLResponse):
         content_type, body = "text/html; charset=utf-8", response.to_bytes()
     elif isinstance(response, Response):
         content_type, body = response.media_type, _render_response_body(response.content, response.media_type)
     else:
-        raise TypeError(f"error_formatter must return Response, JSON, PlainText or HTML, not {type(response).__name__}")
+        raise TypeError(
+            "error_formatter must return Response, JSONResponse, PlainTextResponse or HTMLResponse, "
+            f"not {type(response).__name__}"
+        )
     status = response.status_code
     # 3xx lets middleware redirect an error page, as a normal Django view can
     # redirect. 1xx and 2xx can have no body or are not an error. An IntEnum

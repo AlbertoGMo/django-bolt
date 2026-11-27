@@ -13,9 +13,16 @@ import asyncio
 import msgspec
 import pytest
 
-from django_bolt import JSON, BoltAPI
+from django_bolt import BoltAPI, JSONResponse
 from django_bolt.middleware import Middleware
-from django_bolt.responses import HTML, File, FileResponse, PlainText, Redirect, Response
+from django_bolt.responses import (
+    BufferedFileResponse,
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from django_bolt.testing import TestClient
 
 # Media types that take the integer-tag path, and the header Rust must emit.
@@ -108,7 +115,7 @@ def test_custom_header_keeps_the_content_type_of_json_and_response(path, content
 
     @api.get("/json")
     async def json_route():
-        return JSON({"a": 1}, headers={"X-Extra": "1"})
+        return JSONResponse({"a": 1}, headers={"X-Extra": "1"})
 
     @api.get("/csv")
     async def csv_route():
@@ -129,7 +136,7 @@ def test_awaiting_handler_sends_plain_text():
     @api.get("/text")
     async def text():
         await asyncio.sleep(0)
-        return PlainText("hi")
+        return PlainTextResponse("hi")
 
     with TestClient(api) as client:
         response = client.get("/text")
@@ -147,11 +154,11 @@ def test_redirect_from_an_awaiting_and_a_sync_handler(path):
     @api.get("/async")
     async def async_redirect():
         await asyncio.sleep(0)
-        return Redirect("/a")
+        return RedirectResponse("/a")
 
     @api.get("/sync")
     def sync_redirect():
-        return Redirect("/a")
+        return RedirectResponse("/a")
 
     with TestClient(api) as client:
         response = client.get(path, follow_redirects=False)
@@ -160,7 +167,7 @@ def test_redirect_from_an_awaiting_and_a_sync_handler(path):
     assert response.headers["location"] == "/a"
 
 
-@pytest.mark.parametrize("response_class", [File, FileResponse])
+@pytest.mark.parametrize("response_class", [BufferedFileResponse, FileResponse])
 def test_awaiting_handler_sends_a_file(tmp_path, response_class):
     """The handler awaits, so it takes the async serializer."""
     report = tmp_path / "report.txt"
@@ -186,7 +193,7 @@ def test_html_keeps_its_custom_headers():
 
     @api.get("/page")
     async def page():
-        return HTML("<p>hi</p>", headers={"X-Frame-Options": "DENY"})
+        return HTMLResponse("<p>hi</p>", headers={"X-Frame-Options": "DENY"})
 
     with TestClient(api) as client:
         response = client.get("/page")
@@ -226,8 +233,8 @@ class Item(msgspec.Struct):
     id: int
 
 
-class Created(JSON):
-    """A JSON subclass with another default status."""
+class Created(JSONResponse):
+    """A JSONResponse subclass with another default status."""
 
     def __init__(self, data):
         super().__init__(data, status_code=201)
@@ -238,11 +245,11 @@ class Csv(Response):
         super().__init__(content, media_type="text/csv")
 
 
-class Text(PlainText):
+class Text(PlainTextResponse):
     pass
 
 
-class Moved(Redirect):
+class Moved(RedirectResponse):
     def __init__(self, url):
         super().__init__(url, status_code=301)
 

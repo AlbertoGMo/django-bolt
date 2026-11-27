@@ -11,7 +11,7 @@ from msgspec import Meta
 from django_bolt import BoltAPI, Request
 from django_bolt.exceptions import HTTPException, NotFound
 from django_bolt.param_functions import Cookie, File, Form, Header, Query
-from django_bolt.responses import HTML, PlainText, Redirect
+from django_bolt.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from django_bolt.serializers import Serializer, field, field_validator
 from django_bolt.shortcuts import render
 from missions.models import Astronaut, Mission
@@ -261,7 +261,7 @@ Description: {mission.description or "No description"}
 ================================
     """.strip()
 
-    return PlainText(log)
+    return PlainTextResponse(log)
 
 
 @api.post("/missions/{mission_id}/patch")
@@ -421,13 +421,13 @@ async def submit_report(
 @api.get("/status-page")
 async def status_page():
     """Return a simple HTML status page."""
-    return HTML("<h1>Mission Control: All Systems Operational</h1>")
+    return HTMLResponse("<h1>Mission Control: All Systems Operational</h1>")
 
 
 @api.get("/go")
 async def go_to_dashboard():
     """Redirect to the missions dashboard."""
-    return Redirect("/dashboard")
+    return RedirectResponse("/dashboard")
 
 
 @api.get("/dashboard")

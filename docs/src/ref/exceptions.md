@@ -149,7 +149,7 @@ ResponseValidationError(
 
 ## FileResponse errors
 
-`FileResponse` raises these errors when it gets the path of the file. `File` raises `ResponseFileNotFound` when it reads the file. Only these errors give a 404 or a 403, and the 404 and 403 responses do not show the path. A `FileNotFoundError` or a `PermissionError` of other code gives a 500. To answer 404 or 403 from handler code, raise `NotFound` or `Forbidden`.
+`FileResponse` raises these errors when it gets the path of the file. `BufferedFileResponse` raises `ResponseFileNotFound` when it reads the file. Only these errors give a 404 or a 403, and the 404 and 403 responses do not show the path. A `FileNotFoundError` or a `PermissionError` of other code gives a 500. To answer 404 or 403 from handler code, raise `NotFound` or `Forbidden`.
 
 | Exception | Subclass of | Status | When raised |
 |-----------|-------------|--------|-------------|

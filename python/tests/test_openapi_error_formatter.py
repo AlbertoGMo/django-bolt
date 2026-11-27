@@ -17,7 +17,7 @@ from django_bolt.error_handlers import BoltError, ProblemDetails, error_schema, 
 from django_bolt.exceptions import HTTPException
 from django_bolt.openapi import OpenAPIConfig
 from django_bolt.openapi.schema_generator import OpenAPIStrictError, SchemaGenerator
-from django_bolt.responses import PlainText, Response
+from django_bolt.responses import PlainTextResponse, Response
 from django_bolt.testing import TestClient
 
 
@@ -56,8 +56,8 @@ def json_error(error: BoltError, request) -> Response:
     return Response({"code": error.kind, "message": error.detail}, status_code=error.status)
 
 
-def plain_error(error: BoltError, request) -> PlainText:
-    return PlainText(error.detail, status_code=error.status)
+def plain_error(error: BoltError, request) -> PlainTextResponse:
+    return PlainTextResponse(error.detail, status_code=error.status)
 
 
 # The 422 body without a formatter: {"detail": [...]}.

@@ -27,7 +27,7 @@ from django_bolt.error_handlers import is_server_exception
 from django_bolt.exceptions import HTTPException, RequestValidationError, ResponseValidationError
 from django_bolt.logging import LoggingConfig, LoggingMiddleware
 from django_bolt.params import Query
-from django_bolt.responses import JSON, File, FileResponse
+from django_bolt.responses import BufferedFileResponse, FileResponse, JSONResponse
 from django_bolt.testing import TestClient
 
 from .test_models import Article
@@ -190,9 +190,9 @@ _ERRORS = {
 }
 
 
-def _swap_status(error, request) -> JSON:
+def _swap_status(error, request) -> JSONResponse:
     """Answer 400 for a server error and 503 for a client error."""
-    return JSON({"detail": error.detail}, status_code=400 if error.status >= 500 else 503)
+    return JSONResponse({"detail": error.detail}, status_code=400 if error.status >= 500 else 503)
 
 
 @pytest.mark.parametrize("formatter", [None, _swap_status], ids=["default", "swapped-status"])
@@ -375,7 +375,7 @@ def test_a_file_response_error_is_a_4xx_without_the_path(server_errors, settings
 
     @api.get("/in-memory")
     def in_memory():
-        return File(str(allowed_dir / "missing.txt"))
+        return BufferedFileResponse(str(allowed_dir / "missing.txt"))
 
     with TestClient(api) as client:
         missing_response = client.get("/missing")
@@ -395,7 +395,9 @@ def test_a_file_response_error_is_a_4xx_without_the_path(server_errors, settings
     assert server_errors() == []
 
 
-@pytest.mark.parametrize("response_type", [FileResponse, File], ids=["file-response", "file"])
+@pytest.mark.parametrize(
+    "response_type", [FileResponse, BufferedFileResponse], ids=["file-response", "buffered-file-response"]
+)
 @pytest.mark.parametrize(
     "kind", ["empty", "directory", "below-a-file", "long-name", "nul-byte", "symlink-loop", "link-to-a-missing-file"]
 )
@@ -741,8 +743,8 @@ def test_get_object_or_404_gives_a_404(server_errors):
 
 
 def test_the_formatter_gets_http404_as_not_found():
-    def describe(error, request) -> JSON:
-        return JSON(
+    def describe(error, request) -> JSONResponse:
+        return JSONResponse(
             {"kind": error.kind, "detail": error.detail, "exception": type(error.exception).__name__},
             status_code=error.status,
         )

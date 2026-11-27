@@ -145,7 +145,7 @@ Each API response also has two headers you can read in the browser's network tab
 
 | Request | Result |
 |---|---|
-| Bolt route that returns HTML (`render(...)`, `HTML(...)`) | Toolbar is in the page. |
+| Bolt route that returns HTML (`render(...)`, `HTMLResponse(...)`) | Toolbar is in the page. |
 | Bolt route that returns JSON | `djdt-request-id` and `Server-Timing` headers. Open any page with the toolbar and use the History panel. |
 | Mounted Django HTML view | Toolbar is in the page. |
 | Streaming or compressed response | No toolbar. The toolbar only edits a complete, uncompressed `text/html` body. |

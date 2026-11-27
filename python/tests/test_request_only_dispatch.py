@@ -19,7 +19,7 @@ from asgiref.sync import sync_to_async
 from django.db.models import QuerySet
 
 from django_bolt import BoltAPI, Request
-from django_bolt.responses import PlainText
+from django_bolt.responses import PlainTextResponse
 from django_bolt.testing import TestClient
 
 from .test_models import Article
@@ -160,7 +160,7 @@ def test_a_request_handler_on_the_sync_dispatch_keeps_its_status_and_response_cl
 
     @api.get("/text")
     def text(request: Request):
-        return PlainText("hello")
+        return PlainTextResponse("hello")
 
     @api.get("/list")
     def listing(request: Request):

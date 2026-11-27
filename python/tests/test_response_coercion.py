@@ -13,7 +13,7 @@ import msgspec
 import pytest
 
 from django_bolt import BoltAPI
-from django_bolt.responses import JSON, Response
+from django_bolt.responses import JSONResponse, Response
 from django_bolt.serializers import Serializer, field
 from django_bolt.testing import TestClient
 
@@ -133,11 +133,11 @@ def client(settings):
     @api.get("/json/bad")
     async def json_bad() -> Item:
         await asyncio.sleep(0)
-        return JSON({"id": "x"})
+        return JSONResponse({"id": "x"})
 
     @api.get("/json/bad-sync")
     def json_bad_sync() -> Item:
-        return JSON({"id": "x"})
+        return JSONResponse({"id": "x"})
 
     @api.get("/response/bad")
     async def response_bad() -> Item:
@@ -167,11 +167,11 @@ def client(settings):
 
     @api.get("/list/json-objects")
     async def list_json_objects() -> list[Item]:
-        return JSON([Obj(id=4)])
+        return JSONResponse([Obj(id=4)])
 
     @api.get("/list/none")
     async def list_none() -> list[Item]:
-        return JSON(None)
+        return JSONResponse(None)
 
     @api.get("/list/dict")
     async def list_dict() -> list[Item]:
@@ -215,11 +215,11 @@ def client(settings):
 
     @api.get("/articles/async")
     async def articles_async() -> list[ArticleOut]:
-        return JSON(Article.objects.order_by("id"))
+        return JSONResponse(Article.objects.order_by("id"))
 
     @api.get("/articles/sync")
     def articles_sync() -> list[ArticleOut]:
-        return JSON(Article.objects.order_by("id"))
+        return JSONResponse(Article.objects.order_by("id"))
 
     @api.get("/camel/queryset")
     async def camel_queryset() -> list[ArticleCamel]:
@@ -231,11 +231,11 @@ def client(settings):
 
     @api.get("/camel/json-queryset")
     async def camel_json_queryset() -> list[ArticleCamel]:
-        return JSON(Article.objects.order_by("id"))
+        return JSONResponse(Article.objects.order_by("id"))
 
     @api.get("/camel/json-queryset-sync")
     def camel_json_queryset_sync() -> list[ArticleCamel]:
-        return JSON(Article.objects.order_by("id"))
+        return JSONResponse(Article.objects.order_by("id"))
 
     @api.get("/articles/wrong-type")
     async def articles_wrong_type() -> list[ArticleWrongType]:

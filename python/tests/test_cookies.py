@@ -8,9 +8,15 @@ from datetime import UTC, datetime
 import pytest
 from django.http import HttpResponse
 
-from django_bolt import JSON, BoltAPI, Cookie, Response, StreamingResponse
+from django_bolt import BoltAPI, Cookie, JSONResponse, Response, StreamingResponse
 from django_bolt.cookies import make_delete_cookie
-from django_bolt.responses import HTML, File, FileResponse, PlainText, Redirect
+from django_bolt.responses import (
+    BufferedFileResponse,
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from django_bolt.serialization import (
     compile_response_handlers,
     serialize_html_response,
@@ -323,27 +329,27 @@ class TestResponseSetCookie:
         assert response._cookies[1].name == "prefs"
 
     def test_json_set_cookie(self):
-        """Test set_cookie on JSON response."""
-        response = JSON({"user": "john"}).set_cookie("token", "xyz", httponly=True)
+        """Test set_cookie on a JSONResponse."""
+        response = JSONResponse({"user": "john"}).set_cookie("token", "xyz", httponly=True)
         assert len(response._cookies) == 1
         assert response._cookies[0].name == "token"
         assert response._cookies[0].httponly is True
 
     def test_plaintext_set_cookie(self):
-        """Test set_cookie on PlainText response."""
-        response = PlainText("Hello").set_cookie("visit", "1")
+        """Test set_cookie on a PlainTextResponse."""
+        response = PlainTextResponse("Hello").set_cookie("visit", "1")
         assert len(response._cookies) == 1
         assert response._cookies[0].name == "visit"
 
     def test_html_set_cookie(self):
-        """Test set_cookie on HTML response."""
-        response = HTML("<h1>Hi</h1>").set_cookie("theme", "light")
+        """Test set_cookie on an HTMLResponse."""
+        response = HTMLResponse("<h1>Hi</h1>").set_cookie("theme", "light")
         assert len(response._cookies) == 1
         assert response._cookies[0].name == "theme"
 
     def test_redirect_set_cookie(self):
-        """Test set_cookie on Redirect response."""
-        response = Redirect("/dashboard").set_cookie("logged_in", "true")
+        """Test set_cookie on a RedirectResponse."""
+        response = RedirectResponse("/dashboard").set_cookie("logged_in", "true")
         assert len(response._cookies) == 1
         assert response._cookies[0].name == "logged_in"
 
@@ -442,8 +448,8 @@ class TestSerializationWithCookies:
     """Tests for raw cookie tuples in ResponseMeta (Rust handles serialization)."""
 
     def test_plaintext_serialization_includes_cookies(self):
-        """Test that PlainText serialization includes raw cookie tuples for Rust."""
-        response = PlainText("Hello").set_cookie("greeting", "sent")
+        """Test that PlainTextResponse serialization includes raw cookie tuples for Rust."""
+        response = PlainTextResponse("Hello").set_cookie("greeting", "sent")
         status, meta, body_kind, body = serialize_plaintext_response(response)
         assert body_kind == 0  # _BODY_BYTES
         # Verify ResponseMeta format: (response_type, custom_ct, custom_headers, cookies)
@@ -458,8 +464,8 @@ class TestSerializationWithCookies:
         assert cookies[0][1] == "sent"
 
     def test_html_serialization_includes_cookies(self):
-        """Test that HTML serialization includes raw cookie tuples for Rust."""
-        response = HTML("<h1>Hi</h1>").set_cookie("page", "home")
+        """Test that HTMLResponse serialization includes raw cookie tuples for Rust."""
+        response = HTMLResponse("<h1>Hi</h1>").set_cookie("page", "home")
         status, meta, body_kind, body = serialize_html_response(response)
         assert body_kind == 0  # _BODY_BYTES
         assert isinstance(meta, tuple)
@@ -471,8 +477,8 @@ class TestSerializationWithCookies:
         assert cookies[0][1] == "home"
 
     def test_redirect_serialization_includes_cookies(self):
-        """Test that Redirect serialization includes raw cookie tuples for Rust."""
-        response = Redirect("/dashboard").set_cookie("redirected", "true")
+        """Test that RedirectResponse serialization includes raw cookie tuples for Rust."""
+        response = RedirectResponse("/dashboard").set_cookie("redirected", "true")
         status, meta, body_kind, body = serialize_redirect_response(response)
         assert body_kind == 0  # _BODY_BYTES
         assert isinstance(meta, tuple)
@@ -485,7 +491,7 @@ class TestSerializationWithCookies:
 
     def test_multiple_cookies_in_serialization(self):
         """Test that multiple cookies produce multiple raw tuples for Rust."""
-        response = PlainText("OK").set_cookie("a", "1").set_cookie("b", "2").set_cookie("c", "3")
+        response = PlainTextResponse("OK").set_cookie("a", "1").set_cookie("b", "2").set_cookie("c", "3")
         status, meta, body_kind, body = serialize_plaintext_response(response)
         assert body_kind == 0  # _BODY_BYTES
         assert isinstance(meta, tuple)
@@ -512,7 +518,7 @@ class TestAsyncSerializationWithCookies:
     """Tests for raw cookie tuples in async serialized responses (Rust handles serialization)."""
 
     async def test_json_async_serialization_includes_cookies(self):
-        """Test that JSON async serialization includes raw cookie tuples for Rust."""
+        """Test that JSONResponse async serialization includes raw cookie tuples for Rust."""
         meta = {
             "response_type": None,
             "validate_response": False,
@@ -520,7 +526,7 @@ class TestAsyncSerializationWithCookies:
             "_stream_info": (False, None),
         }
         compile_response_handlers(meta)
-        response = JSON({"ok": True}).set_cookie("api_token", "secret123", httponly=True)
+        response = JSONResponse({"ok": True}).set_cookie("api_token", "secret123", httponly=True)
         status, meta_out, body_kind, body = await serialize_response(response, meta)
         assert body_kind == 0  # _BODY_BYTES
         assert isinstance(meta_out, tuple)
@@ -719,7 +725,7 @@ class TestCookiesReachTheResponse:
 
         @api.get("/file")
         def file():
-            return File(str(path)).set_cookie("f", "1")
+            return BufferedFileResponse(str(path)).set_cookie("f", "1")
 
         with TestClient(api) as client:
             response = client.get("/file")
@@ -751,12 +757,12 @@ class TestCookiesReachTheResponse:
 
         @api.get("/sync")
         def sync_json():
-            return JSON({"a": 1}, headers={"X-A": "1"}).set_cookie("k", "v")
+            return JSONResponse({"a": 1}, headers={"X-A": "1"}).set_cookie("k", "v")
 
         @api.get("/async")
         async def async_json():
             await asyncio.sleep(0)
-            return JSON({"a": 1}, headers={"X-A": "1"}).set_cookie("k", "v")
+            return JSONResponse({"a": 1}, headers={"X-A": "1"}).set_cookie("k", "v")
 
         with TestClient(api) as client:
             response = client.get(path)

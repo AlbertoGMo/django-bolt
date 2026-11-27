@@ -11,7 +11,7 @@ from django.http import HttpResponse
 
 from django_bolt import BoltAPI
 from django_bolt.middleware import DjangoMiddlewareStack
-from django_bolt.responses import HTML, JSON, Redirect, Response, StreamingResponse
+from django_bolt.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from django_bolt.shortcuts import render_template_with_middleware, run_view_with_middleware
 from django_bolt.testing import TestClient
 
@@ -35,7 +35,7 @@ class RedirectResponseMiddleware:
         self.get_response = get_response
 
     def process_response(self, request, response):
-        return Redirect("/fixed/page", status_code=302, headers={"X-Own": "1"})
+        return RedirectResponse("/fixed/page", status_code=302, headers={"X-Own": "1"})
 
 
 def test_callable_view_with_kwargs_no_middleware():
@@ -119,7 +119,7 @@ def test_middleware_can_replace_a_view_response_with_a_bolt_redirect():
     api = BoltAPI(middleware=[DjangoMiddlewareStack([RedirectResponseMiddleware])])
 
     async def my_view(django_request):
-        return HTML("ok")
+        return HTMLResponse("ok")
 
     @api.get("/x")
     async def x(request):
@@ -225,16 +225,16 @@ def test_view_returning_bolt_json_and_html():
     api = BoltAPI()
 
     def json_view(django_request):
-        return JSON({"kind": "not_found"}, status_code=404)
+        return JSONResponse({"kind": "not_found"}, status_code=404)
 
     def html_view(django_request):
-        return HTML("<h1>not_found</h1>", status_code=404)
+        return HTMLResponse("<h1>not_found</h1>", status_code=404)
 
     @api.get("/j")
     async def j(request):
         out = await run_view_with_middleware(request, view=json_view, middleware=False)
-        assert type(out) is Response  # plain Bolt Response, not JSON/HTML
-        assert not isinstance(out, (JSON, HTML))
+        assert type(out) is Response  # plain Bolt Response, not JSONResponse/HTMLResponse
+        assert not isinstance(out, (JSONResponse, HTMLResponse))
         assert out.status_code == 404
         return out
 
@@ -256,8 +256,8 @@ def test_view_class_itself_is_not_a_view():
     @api.get("/j")
     async def j(request):
         with pytest.raises(TypeError):
-            # `view` must be a request→response callable, not the JSON class.
-            await run_view_with_middleware(request, view=JSON, middleware=False)
+            # `view` must be a request→response callable, not the JSONResponse class.
+            await run_view_with_middleware(request, view=JSONResponse, middleware=False)
         return {"ok": True}
 
     with TestClient(api) as client:

@@ -18,18 +18,38 @@ except ImportError:
 
 from . import _json
 from ._core import resolve_response_file
+from ._response_migration import _make_module_getattr
 from .cookies import Cookie, make_delete_cookie
 
 if TYPE_CHECKING:
     from .cookies import SameSitePolicy
 
-T = TypeVar("T", bound="CookieMixin")
+T = TypeVar("T", bound="BoltResponse")
 
 
-class CookieMixin:
-    """Mixin providing set_cookie() and delete_cookie() methods for response classes."""
+class BoltResponse:
+    """Base class for HTTP responses that Bolt builds.
 
+    Subclasses own the body representation. The base owns HTTP metadata and
+    the cookie API that every response shares.
+    """
+
+    status_code: int = 200
+    headers: dict[str, str]
+    media_type: str | None = None
+    _response_kind: str = "response"
     _cookies: list[Cookie]
+
+    def __init__(
+        self,
+        *,
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+        media_type: str | None = None,
+    ):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.media_type = media_type
 
     def set_cookie(
         self: T,
@@ -152,7 +172,7 @@ def _resolve_allowed_file_paths(value: object) -> list[Path] | None:
     return roots
 
 
-class Response(CookieMixin):
+class Response(BoltResponse):
     """
     Generic HTTP response with custom headers.
 
@@ -186,10 +206,9 @@ class Response(CookieMixin):
         headers: dict[str, str] | None = None,
         media_type: str = "application/json",
     ):
+        super().__init__(status_code=status_code, headers=headers, media_type=media_type)
         self.content = content if content is not None else {}
-        self.status_code = status_code
-        self.headers = headers or {}
-        self.media_type = media_type
+        self._response_kind = "response"
 
     def to_bytes(self) -> bytes:
         # Bytes-like content is a pre-encoded body. Pass it through verbatim,
@@ -207,44 +226,44 @@ class Response(CookieMixin):
         return str(content).encode()
 
 
-class JSON(CookieMixin):
+class JSONResponse(BoltResponse):
     def __init__(self, data: Any, status_code: int = 200, headers: dict[str, str] | None = None):
+        super().__init__(status_code=status_code, headers=headers, media_type="application/json")
         self.data = data
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "json"
 
     def to_bytes(self) -> bytes:
         return _json.encode(self.data)
 
 
-class PlainText(CookieMixin):
+class PlainTextResponse(BoltResponse):
     def __init__(self, text: str, status_code: int = 200, headers: dict[str, str] | None = None):
+        super().__init__(status_code=status_code, headers=headers, media_type="text/plain")
         self.text = text
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "plaintext"
 
     def to_bytes(self) -> bytes:
         return self.text.encode()
 
 
-class HTML(CookieMixin):
+class HTMLResponse(BoltResponse):
     def __init__(self, html: str, status_code: int = 200, headers: dict[str, str] | None = None):
+        super().__init__(status_code=status_code, headers=headers, media_type="text/html")
         self.html = html
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "html"
 
     def to_bytes(self) -> bytes:
         return self.html.encode()
 
 
-class Redirect(CookieMixin):
+class RedirectResponse(BoltResponse):
     def __init__(self, url: str, status_code: int = 307, headers: dict[str, str] | None = None):
+        super().__init__(status_code=status_code, headers=headers)
         self.url = url
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "redirect"
 
 
-class File(CookieMixin):
+class BufferedFileResponse(BoltResponse):
     def __init__(
         self,
         path: str,
@@ -254,11 +273,10 @@ class File(CookieMixin):
         status_code: int = 200,
         headers: dict[str, str] | None = None,
     ):
+        super().__init__(status_code=status_code, headers=headers, media_type=media_type)
         self.path = path
-        self.media_type = media_type
         self.filename = filename
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "buffered_file"
 
     def read_bytes(self) -> bytes:
         # The lookup of FileResponse, so a path that names no regular file is a 404.
@@ -266,19 +284,7 @@ class File(CookieMixin):
             return f.read()
 
 
-class UploadFile:
-    def __init__(self, name: str, filename: str | None, content_type: str | None, path: str):
-        self.name = name
-        self.filename = filename
-        self.content_type = content_type
-        self.path = path
-
-    def read(self) -> bytes:
-        with open(self.path, "rb") as f:
-            return f.read()
-
-
-class FileResponse(CookieMixin):
+class FileResponse(BoltResponse):
     def __init__(
         self,
         path: str,
@@ -288,16 +294,15 @@ class FileResponse(CookieMixin):
         status_code: int = 200,
         headers: dict[str, str] | None = None,
     ):
+        super().__init__(status_code=status_code, headers=headers, media_type=media_type)
         if _allowed_file_paths is _NOT_LOADED:
             initialize_file_response_settings()
         self.path = resolve_response_file(path, _allowed_file_paths)
-        self.media_type = media_type
         self.filename = filename
-        self.status_code = status_code
-        self.headers = headers or {}
+        self._response_kind = "file"
 
 
-class StreamingResponse(CookieMixin):
+class StreamingResponse(BoltResponse):
     def __init__(
         self,
         content: Any,
@@ -320,10 +325,13 @@ class StreamingResponse(CookieMixin):
                 f"not a callable. Received: {type(content).__name__}"
             )
 
+        super().__init__(
+            status_code=status_code,
+            headers=dict(headers) if headers else {},
+            media_type=media_type or "application/octet-stream",
+        )
         self.content = content
-        self.status_code = status_code
-        self.media_type = media_type or "application/octet-stream"
-        self.headers = dict(headers) if headers else {}
+        self._response_kind = "stream"
 
         # Detect generator type at instantiation time (once per request, not per chunk)
         # This avoids repeated Python inspect calls in Rust streaming loop
@@ -472,3 +480,24 @@ class EventSourceResponse(StreamingResponse):
             headers=headers,
         )
         self.ping_interval = ping_interval
+
+
+__all__ = [
+    "BoltResponse",
+    "Response",
+    "JSONResponse",
+    "PlainTextResponse",
+    "HTMLResponse",
+    "RedirectResponse",
+    "BufferedFileResponse",
+    "FileResponse",
+    "StreamingResponse",
+    "EventSourceResponse",
+    "ServerSentEvent",
+    "format_sse_event",
+    "initialize_file_response_settings",
+    "SSE_KEEPALIVE_COMMENT",
+    "SSE_DEFAULT_PING_INTERVAL",
+]
+
+__getattr__ = _make_module_getattr(__name__)

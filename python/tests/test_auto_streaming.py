@@ -20,7 +20,7 @@ import pytest
 
 from django_bolt import BoltAPI
 from django_bolt.error_handlers import BoltError
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 from django_bolt.serializers import Serializer, field
 from django_bolt.testing import TestClient
 
@@ -28,7 +28,8 @@ NDJSON = "application/x-ndjson"
 OCTET_STREAM = "application/octet-stream"
 UNSUPPORTED_INT = (
     "Handler returned unsupported type 'int'. "
-    "Return dict, list, or a Bolt response type (JSON, PlainText, HTML, Redirect, etc.)"
+    "Return dict, list, or a BoltResponse "
+    "(JSONResponse, PlainTextResponse, HTMLResponse, RedirectResponse, etc.)"
 )
 
 
@@ -37,9 +38,9 @@ class Item(msgspec.Struct):
     note: str = "default"
 
 
-def _echo_exception(error: BoltError, request) -> JSON:
+def _echo_exception(error: BoltError, request) -> JSONResponse:
     """Put the kind of the error and the message of its exception in the body."""
-    return JSON({"kind": error.kind, "exception": str(error.exception)}, status_code=error.status)
+    return JSONResponse({"kind": error.kind, "exception": str(error.exception)}, status_code=error.status)
 
 
 def _ndjson(response) -> list[dict]:

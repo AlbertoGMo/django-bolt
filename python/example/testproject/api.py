@@ -30,12 +30,12 @@ from django_bolt.middleware import no_compress
 from django_bolt.openapi import OpenAPIConfig
 from django_bolt.param_functions import Cookie, Depends, File, Form, Header
 from django_bolt.responses import (
-    HTML,
-    JSON,
     EventSourceResponse,
     FileResponse,
-    PlainText,
-    Redirect,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
     StreamingResponse,
 )
 from django_bolt.types import Request
@@ -535,15 +535,15 @@ async def bench_parse(req: Request, payload: BenchPayload):
     return {"ok": True, "n": len(payload.items), "count": payload.count}
 
 
-# ==== Benchmark endpoints for Header/Cookie/Exception/HTML/Redirect ====
+# ==== Benchmark endpoints for Header/Cookie/Exception/HTMLResponse/RedirectResponse ====
 @api.get("/header")
 async def get_header(x: Annotated[str, Header(alias="x-test")]):
-    return PlainText(x)
+    return PlainTextResponse(x)
 
 
 @api.get("/cookie")
 async def get_cookie(val: Annotated[str, Cookie(alias="session")]):
-    return PlainText(val)
+    return PlainTextResponse(val)
 
 
 # ==== Cookie Setting Demo Endpoints ====
@@ -561,7 +561,7 @@ async def cookies_valid():
     Response headers should include:
         Set-Cookie: session=abc123; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax
     """
-    response = JSON({"message": "Cookie set successfully", "cookie_name": "session"})
+    response = JSONResponse({"message": "Cookie set successfully", "cookie_name": "session"})
     response.set_cookie(
         "session",
         "abc123",
@@ -585,7 +585,7 @@ async def cookies_delete():
     Response headers should include:
         Set-Cookie: session=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT
     """
-    response = JSON({"message": "Cookie deleted", "cookie_name": "session"})
+    response = JSONResponse({"message": "Cookie deleted", "cookie_name": "session"})
     response.delete_cookie("session")
     return response
 
@@ -597,12 +597,12 @@ async def raise_exc():
 
 @api.get("/html")
 async def get_html():
-    return HTML("<h1>Hello</h1>")
+    return HTMLResponse("<h1>Hello</h1>")
 
 
 @api.get("/redirect")
 async def get_redirect():
-    return Redirect("/", status_code=302)
+    return RedirectResponse("/", status_code=302)
 
 
 # ==== Form and File upload endpoints ====

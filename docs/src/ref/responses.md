@@ -6,6 +6,48 @@ icon: lucide/send
 
 This page documents all response types available in Django-Bolt.
 
+## BoltResponse
+
+`BoltResponse` is the base class of every native Bolt response. It stores the
+status code, headers, media type, and cookies. Use it in type checks.
+
+```python
+from django_bolt import BoltResponse, JSONResponse
+
+def is_native(value):
+    return isinstance(value, BoltResponse)
+
+response = JSONResponse({"ok": True})
+```
+
+All native responses inherit from `BoltResponse`:
+
+- `Response`
+- `JSONResponse`
+- `PlainTextResponse`
+- `HTMLResponse`
+- `RedirectResponse`
+- `BufferedFileResponse`
+- `FileResponse`
+- `StreamingResponse`
+- `EventSourceResponse`
+- `MiddlewareResponse`
+
+The base class provides `set_cookie()` and `delete_cookie()`.
+
+Old response names are removed. See the migration table below.
+
+| Old name | New name |
+|----------|----------|
+| `CookieMixin` | `BoltResponse` |
+| `File` | `BufferedFileResponse` |
+| `HTML` | `HTMLResponse` |
+| `JSON` | `JSONResponse` |
+| `PlainText` | `PlainTextResponse` |
+| `Redirect` | `RedirectResponse` |
+
+`File` stays available as an upload parameter from `django_bolt.params` and `django_bolt.param_functions`.
+
 ## Response
 
 Generic response with custom headers.
@@ -29,14 +71,14 @@ return Response(
 | `headers` | `dict` | `None` | Response headers |
 | `media_type` | `str` | `"application/json"` | Content type |
 
-## JSON
+## JSONResponse
 
 Explicit JSON response with status and headers.
 
 ```python
-from django_bolt import JSON
+from django_bolt import JSONResponse
 
-return JSON(
+return JSONResponse(
     {"id": 1, "name": "Item"},
     status_code=201,
     headers={"X-Created": "true"}
@@ -51,14 +93,14 @@ return JSON(
 | `status_code` | `int` | `200` | HTTP status code |
 | `headers` | `dict` | `None` | Response headers |
 
-## PlainText
+## PlainTextResponse
 
 Plain text response.
 
 ```python
-from django_bolt.responses import PlainText
+from django_bolt.responses import PlainTextResponse
 
-return PlainText("Hello, World!")
+return PlainTextResponse("Hello, World!")
 ```
 
 ### Parameters
@@ -69,14 +111,14 @@ return PlainText("Hello, World!")
 | `status_code` | `int` | `200` | HTTP status code |
 | `headers` | `dict` | `None` | Response headers |
 
-## HTML
+## HTMLResponse
 
 HTML response.
 
 ```python
-from django_bolt.responses import HTML
+from django_bolt.responses import HTMLResponse
 
-return HTML("<h1>Hello</h1>")
+return HTMLResponse("<h1>Hello</h1>")
 ```
 
 ### Parameters
@@ -87,15 +129,15 @@ return HTML("<h1>Hello</h1>")
 | `status_code` | `int` | `200` | HTTP status code |
 | `headers` | `dict` | `None` | Response headers |
 
-## Redirect
+## RedirectResponse
 
 HTTP redirect response.
 
 ```python
-from django_bolt.responses import Redirect
+from django_bolt.responses import RedirectResponse
 
-return Redirect("/new-location")
-return Redirect("/new-location", status_code=301)  # Permanent
+return RedirectResponse("/new-location")
+return RedirectResponse("/new-location", status_code=301)  # Permanent
 ```
 
 ### Parameters
@@ -116,14 +158,14 @@ return Redirect("/new-location", status_code=301)  # Permanent
 | `307` | Temporary redirect (preserves method) |
 | `308` | Permanent redirect (preserves method) |
 
-## File
+## BufferedFileResponse
 
 In-memory file download.
 
 ```python
-from django_bolt.responses import File
+from django_bolt.responses import BufferedFileResponse
 
-return File(
+return BufferedFileResponse(
     "/path/to/file.pdf",
     filename="document.pdf",
     media_type="application/pdf"
@@ -303,6 +345,22 @@ return StreamingResponse(async_generate(), media_type="text/plain")
 | `text/event-stream` | Server-Sent Events (prefer `EventSourceResponse`) |
 | `application/octet-stream` | Binary data |
 | `application/json` | JSON streaming (NDJSON) |
+
+## MiddlewareResponse
+
+Response wrapper for Django middleware. It inherits from `BoltResponse`.
+It keeps the response type and the raw cookie tuples that Rust sends.
+
+```python
+from django_bolt.middleware_response import MiddlewareResponse
+
+
+response = MiddlewareResponse(200, {}, b"ok")
+response.set_cookie("session", "abc")
+```
+
+Use it inside Django middleware. A handler can return any `BoltResponse`
+subclass. Bolt converts it for the middleware chain.
 
 ## Implicit responses
 

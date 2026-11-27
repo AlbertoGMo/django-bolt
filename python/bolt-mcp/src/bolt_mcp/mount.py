@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 
-from django_bolt import JSON, BoltAPI, Request
+from django_bolt import BoltAPI, JSONResponse, Request
 
 from ._catalog import build_mount_definition
 from ._dispatch import make_verify_token
@@ -191,7 +191,7 @@ def mount_mcp(
         protected_resource_doc = _protected_resource_metadata(oauth_resource)
 
         async def _mcp_protected_resource_metadata(request: Request):
-            return JSON(protected_resource_doc)
+            return JSONResponse(protected_resource_doc)
 
         # RFC 9728 location derived from the resource identifier: path-aware
         # for a resource with a path, root for a path-less resource. The

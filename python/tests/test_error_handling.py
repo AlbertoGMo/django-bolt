@@ -37,7 +37,7 @@ from django_bolt.exceptions import (
     ValidationException,
     parse_msgspec_decode_error,
 )
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 from django_bolt.testing import TestClient
 
 
@@ -904,9 +904,9 @@ class TestResponseValidationDisclosure:
         settings.DEBUG = False
         seen: list[BoltError] = []
 
-        def formatter(error: BoltError, request) -> JSON:
+        def formatter(error: BoltError, request) -> JSONResponse:
             seen.append(error)
-            return JSON({"kind": error.kind, "errors": error.errors}, status_code=error.status)
+            return JSONResponse({"kind": error.kind, "errors": error.errors}, status_code=error.status)
 
         api = _bad_response_api(error_formatter=formatter)
         with TestClient(api) as client, caplog.at_level(logging.ERROR, logger="django_bolt"):
@@ -922,8 +922,8 @@ class TestResponseValidationDisclosure:
     def test_formatter_gets_the_errors_when_debug_is_on(self, settings):
         settings.DEBUG = True
 
-        def formatter(error: BoltError, request) -> JSON:
-            return JSON({"errors": error.errors}, status_code=error.status)
+        def formatter(error: BoltError, request) -> JSONResponse:
+            return JSONResponse({"errors": error.errors}, status_code=error.status)
 
         with TestClient(_bad_response_api(error_formatter=formatter)) as client:
             response = client.get("/async-bad")

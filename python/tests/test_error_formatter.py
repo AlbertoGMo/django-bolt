@@ -38,7 +38,7 @@ from django_bolt.exceptions import HTTPException, RequestValidationError, Respon
 from django_bolt.management.commands.runbolt import Command
 from django_bolt.middleware import rate_limit, skip_middleware
 from django_bolt.param_functions import Form
-from django_bolt.responses import HTML, JSON, FileResponse, PlainText, Response
+from django_bolt.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from django_bolt.serializers import Serializer
 from django_bolt.testing import TestClient
 
@@ -54,9 +54,9 @@ class Item(msgspec.Struct):
     id: int
 
 
-def _record(error: BoltError, request) -> JSON:
+def _record(error: BoltError, request) -> JSONResponse:
     """Return every field of the error, so a test can check what the hook gets."""
-    return JSON(
+    return JSONResponse(
         {
             "status": error.status,
             "kind": error.kind,
@@ -307,8 +307,8 @@ def test_formatter_request_takes_the_scheme_from_a_trusted_proxy_only(settings, 
     """The request of a Rust core error follows BOLT_TRUSTED_PROXIES, as a handler request does."""
     settings.BOLT_TRUSTED_PROXIES = trusted_proxies
 
-    def formatter(error: BoltError, request) -> JSON:
-        return JSON({"port": request.META["SERVER_PORT"]}, status_code=error.status)
+    def formatter(error: BoltError, request) -> JSONResponse:
+        return JSONResponse({"port": request.META["SERVER_PORT"]}, status_code=error.status)
 
     with TestClient(_routes(BoltAPI(error_formatter=formatter))) as client:
         response = client.get("/missing", headers={"Host": "example.com", "X-Forwarded-Proto": "https"})
@@ -506,8 +506,8 @@ def test_formatter_header_wins_over_the_error_header():
 
 
 def test_formatter_can_return_plain_text():
-    def formatter(error: BoltError, request) -> PlainText:
-        return PlainText(f"{error.status} {error.kind}", status_code=error.status)
+    def formatter(error: BoltError, request) -> PlainTextResponse:
+        return PlainTextResponse(f"{error.status} {error.kind}", status_code=error.status)
 
     with TestClient(_routes(BoltAPI(error_formatter=formatter))) as client:
         rust_error = client.get("/nowhere")
@@ -518,8 +518,8 @@ def test_formatter_can_return_plain_text():
 
 
 def test_formatter_can_return_html():
-    def formatter(error: BoltError, request) -> HTML:
-        return HTML(f"<p>{error.kind}</p>", status_code=error.status)
+    def formatter(error: BoltError, request) -> HTMLResponse:
+        return HTMLResponse(f"<p>{error.kind}</p>", status_code=error.status)
 
     with TestClient(_routes(BoltAPI(error_formatter=formatter))) as client:
         rust_error = client.get("/nowhere")
@@ -532,8 +532,8 @@ def test_formatter_can_return_html():
 
 
 def test_formatter_content_type_header_replaces_the_content_type():
-    def formatter(error: BoltError, request) -> JSON:
-        return JSON({"kind": error.kind}, status_code=error.status, headers={"Content-Type": "application/vnd.x+json"})
+    def formatter(error: BoltError, request) -> JSONResponse:
+        return JSONResponse({"kind": error.kind}, status_code=error.status, headers={"Content-Type": "application/vnd.x+json"})
 
     with TestClient(_routes(BoltAPI(error_formatter=formatter))) as client:
         rust_error = client.get("/nowhere")
@@ -559,8 +559,8 @@ def test_error_content_type_header_does_not_replace_the_content_type_of_the_form
 
 @pytest.mark.parametrize("status", [400, 599])
 def test_formatter_can_return_a_status_at_the_ends_of_the_error_range(status):
-    def formatter(error: BoltError, request) -> JSON:
-        return JSON({"kind": error.kind}, status_code=status)
+    def formatter(error: BoltError, request) -> JSONResponse:
+        return JSONResponse({"kind": error.kind}, status_code=status)
 
     with TestClient(_routes(BoltAPI(error_formatter=formatter))) as client:
         assert client.get("/nowhere").status_code == status
@@ -568,8 +568,8 @@ def test_formatter_can_return_a_status_at_the_ends_of_the_error_range(status):
 
 
 def test_formatter_can_return_an_int_enum_status_and_a_str_subclass_header():
-    def formatter(error: BoltError, request) -> JSON:
-        return JSON(
+    def formatter(error: BoltError, request) -> JSONResponse:
+        return JSONResponse(
             {"kind": error.kind}, status_code=HTTPStatus(error.status), headers={"X-Kind": SafeString(error.kind)}
         )
 
@@ -581,14 +581,14 @@ def test_formatter_can_return_an_int_enum_status_and_a_str_subclass_header():
     assert (python_error.status_code, python_error.headers["x-kind"]) == (409, "conflict")
 
 
-def _formatter_with_a_cookie(error: BoltError, _request) -> JSON:
-    response = JSON({}, status_code=error.status)
+def _formatter_with_a_cookie(error: BoltError, _request) -> JSONResponse:
+    response = JSONResponse({}, status_code=error.status)
     response.set_cookie("session", "x")
     return response
 
 
 _STATUS_RANGE = "error_formatter must return a status from 300 to 599, not "
-_RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, not "
+_RETURN_TYPES = "error_formatter must return Response, JSONResponse, PlainTextResponse or HTMLResponse, not "
 
 
 @pytest.mark.parametrize(
@@ -599,36 +599,36 @@ _RETURN_TYPES = "error_formatter must return Response, JSON, PlainText or HTML, 
         # pytest.param(_formatter_with_a_cookie, "error_formatter cannot set cookies on an error response", id="cookie"),
         # A float is not a status, even when its value is 404.0.
         pytest.param(
-            lambda error, _request: JSON({}, status_code=float(error.status)),
+            lambda error, _request: JSONResponse({}, status_code=float(error.status)),
             _STATUS_RANGE + "404.0",
             id="float-status",
         ),
         pytest.param(
-            lambda _error, _request: JSON({"kind": "x"}, status_code=600), _STATUS_RANGE + "600", id="status-600"
+            lambda _error, _request: JSONResponse({"kind": "x"}, status_code=600), _STATUS_RANGE + "600", id="status-600"
         ),
         pytest.param(lambda _error, _request: {"not": "a response"}, _RETURN_TYPES + "dict", id="wrong-type"),
         # A header value must be a str. An int such as Retry-After: 30 is a common mistake.
         pytest.param(
-            lambda error, _request: JSON({}, status_code=error.status, headers={"Retry-After": 30}),
+            lambda error, _request: JSONResponse({}, status_code=error.status, headers={"Retry-After": 30}),
             "error_formatter returned a value that is not valid for the header 'Retry-After': 30",
             id="int-header",
         ),
         pytest.param(
-            lambda error, _request: JSON({}, status_code=error.status, headers={"X-Detail": "a\nb"}),
+            lambda error, _request: JSONResponse({}, status_code=error.status, headers={"X-Detail": "a\nb"}),
             r"error_formatter returned a value that is not valid for the header 'X-Detail': 'a\nb'",
             id="newline-header",
         ),
         pytest.param(
-            lambda error, _request: JSON({}, status_code=error.status, headers={"Bad Name": "x"}),
+            lambda error, _request: JSONResponse({}, status_code=error.status, headers={"Bad Name": "x"}),
             "error_formatter returned a header name that is not valid: 'Bad Name'",
             id="bad-header-name",
         ),
         # A 204 or a 304 has no body. Its body bytes would break a keep-alive connection.
         pytest.param(
-            lambda _error, _request: JSON({"kind": "x"}, status_code=204), _STATUS_RANGE + "204", id="status-204"
+            lambda _error, _request: JSONResponse({"kind": "x"}, status_code=204), _STATUS_RANGE + "204", id="status-204"
         ),
         pytest.param(
-            lambda _error, _request: JSON({"kind": "x"}, status_code=1000), _STATUS_RANGE + "1000", id="status-1000"
+            lambda _error, _request: JSONResponse({"kind": "x"}, status_code=1000), _STATUS_RANGE + "1000", id="status-1000"
         ),
     ],
 )
@@ -654,7 +654,7 @@ def test_broken_formatter_logs_and_sends_the_default_error(formatter, reason, ca
 
 def test_three_xx_formatter_result_is_kept():
     """A formatter may redirect. Django middleware can return a 302."""
-    api = _routes(BoltAPI(error_formatter=lambda _error, _request: JSON({"kind": "x"}, status_code=302)))
+    api = _routes(BoltAPI(error_formatter=lambda _error, _request: JSONResponse({"kind": "x"}, status_code=302)))
 
     with TestClient(api) as client:
         response = client.get("/nowhere")
@@ -977,12 +977,12 @@ def test_error_formatter_must_be_callable():
 
 
 class _AsyncFormatter:
-    async def __call__(self, error: BoltError, request) -> JSON:
-        return JSON({}, status_code=error.status)
+    async def __call__(self, error: BoltError, request) -> JSONResponse:
+        return JSONResponse({}, status_code=error.status)
 
 
-async def _async_formatter(error: BoltError, request) -> JSON:
-    return JSON({}, status_code=error.status)
+async def _async_formatter(error: BoltError, request) -> JSONResponse:
+    return JSONResponse({}, status_code=error.status)
 
 
 def test_error_formatter_may_be_sync_or_async():
@@ -999,7 +999,7 @@ def test_error_formatter_may_be_sync_or_async():
         assert BoltAPI(error_formatter=formatter)._error_formatter_is_async is is_async
 
 
-async def _async_record(error: BoltError, request) -> JSON:
+async def _async_record(error: BoltError, request) -> JSONResponse:
     """The async form of ``_record``."""
     await asyncio.sleep(0)
     return _record(error, request)
@@ -1079,11 +1079,11 @@ def test_typed_http_exception_body_skips_the_formatter_when_it_is_async():
     assert response.json() == {"code": "dup"}
 
 
-async def _async_raising_formatter(_error: BoltError, _request) -> JSON:
+async def _async_raising_formatter(_error: BoltError, _request) -> JSONResponse:
     raise RuntimeError("boom")
 
 
-async def _async_wrong_type_formatter(_error: BoltError, _request) -> JSON:
+async def _async_wrong_type_formatter(_error: BoltError, _request) -> JSONResponse:
     return {"not": "a response"}
 
 
@@ -1113,7 +1113,7 @@ def test_async_formatter_that_fails_logs_and_sends_the_default_error(formatter, 
 # --- The event loop of the worker stays live --------------------------------
 
 
-async def _ticking_formatter(error: BoltError, request) -> JSON:
+async def _ticking_formatter(error: BoltError, request) -> JSONResponse:
     """Wait for a task that the loop of the worker must run while this formatter awaits."""
     loop = asyncio.get_running_loop()
     done = loop.create_future()
@@ -1179,11 +1179,11 @@ def _page_server():
 
 
 def _fetching_formatter(url: str):
-    async def formatter(error: BoltError, _request) -> HTML:
+    async def formatter(error: BoltError, _request) -> HTMLResponse:
         """Fetch an error page from the network, as a real async formatter does."""
         async with httpx.AsyncClient() as http:
             page = await http.get(url)
-        return HTML(page.text, status_code=error.status)
+        return HTMLResponse(page.text, status_code=error.status)
 
     return formatter
 
@@ -1258,10 +1258,10 @@ class _TypedProblems:
 
     type_base: str
 
-    def __call__(self, error: BoltError, request) -> JSON:
-        return JSON({"type": f"{self.type_base}/{error.kind}"}, status_code=error.status)
+    def __call__(self, error: BoltError, request) -> JSONResponse:
+        return JSONResponse({"type": f"{self.type_base}/{error.kind}"}, status_code=error.status)
 
-    def format(self, error: BoltError, request) -> JSON:
+    def format(self, error: BoltError, request) -> JSONResponse:
         return self(error, request)
 
 

@@ -410,16 +410,19 @@ The root `BoltAPI` resolves `None` to `True`.
 
 | `response_class` | Media type | Schema |
 |---|---|---|
-| `HTML` | `text/html` | string |
-| `PlainText` | `text/plain` | string |
-| `File`, `FileResponse`, `StreamingResponse` | `application/octet-stream` | string / binary |
+| `HTMLResponse` | `text/html` | string |
+| `PlainTextResponse` | `text/plain` | string |
+| `BufferedFileResponse`, `FileResponse`, `StreamingResponse` | `application/octet-stream` | string / binary |
 | `EventSourceResponse` | `text/event-stream` | string |
-| `Redirect` | none (status 307, or the `status_code` of the route) | `Location` header only |
+| `RedirectResponse` | none (status 307, or the `status_code` of the route) | `Location` header only |
 
 ```python
-@api.get("/report.csv", response_class=File)
+from django_bolt.responses import BufferedFileResponse
+
+
+@api.get("/report.csv", response_class=BufferedFileResponse)
 async def report():
-    return File("/srv/report.csv")
+    return BufferedFileResponse("/srv/report.csv")
 ```
 
 Each parametrization of a generic response model gets its own component name.

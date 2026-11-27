@@ -10,7 +10,7 @@ from __future__ import annotations
 from django.template import Context, Template
 
 from django_bolt import BoltAPI
-from django_bolt.responses import HTML
+from django_bolt.responses import HTMLResponse
 
 api = BoltAPI()
 
@@ -28,4 +28,4 @@ async def get_mission(mission_id: int):
 @api.get("/render")
 async def render_url_tag():
     html = Template("""<a href="{% url 'get_mission' mission_id=42 %}">go</a>""").render(Context())
-    return HTML(html)
+    return HTMLResponse(html)

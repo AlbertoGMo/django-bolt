@@ -6,6 +6,10 @@ icon: lucide/arrow-up-from-line
 
 This guide covers all the response types available in Django-Bolt and how to use them.
 
+All native responses inherit from `BoltResponse`.
+Old names such as `JSON` and `HTML` are removed.
+See the [responses reference](../ref/responses.md) for the migration table.
+
 ## JSON responses
 
 Returning a dict, list, or `msgspec.Struct` automatically creates a JSON response:
@@ -22,14 +26,14 @@ async def get_items():
 
 ### Custom status codes and headers
 
-Use the `JSON` class for more control:
+Use the `JSONResponse` class for more control:
 
 ```python
-from django_bolt import JSON
+from django_bolt import JSONResponse
 
 @api.post("/users")
 async def create_user():
-    return JSON(
+    return JSONResponse(
         {"id": 1, "username": "john"},
         status_code=201,
         headers={"X-Created-By": "django-bolt"}
@@ -63,27 +67,27 @@ if status.is_server_error(response.status_code):
 Return plain text responses:
 
 ```python
-from django_bolt.responses import PlainText
+from django_bolt.responses import PlainTextResponse
 
 @api.get("/hello")
 async def hello():
-    return PlainText("Hello, World!")
+    return PlainTextResponse("Hello, World!")
 
 @api.get("/status")
 async def status():
-    return PlainText("OK", status_code=200, headers={"X-Status": "healthy"})
+    return PlainTextResponse("OK", status_code=200, headers={"X-Status": "healthy"})
 ```
 
-## HTML
+## HTMLResponse
 
 Return HTML content:
 
 ```python
-from django_bolt.responses import HTML
+from django_bolt.responses import HTMLResponse
 
 @api.get("/page")
 async def page():
-    return HTML("<h1>Welcome</h1><p>This is HTML content.</p>")
+    return HTMLResponse("<h1>Welcome</h1><p>This is HTML content.</p>")
 
 @api.get("/template")
 async def template():
@@ -94,7 +98,7 @@ async def template():
     <body><h1>Hello</h1></body>
     </html>
     """
-    return HTML(html)
+    return HTMLResponse(html)
 ```
 
 ### Django templates
@@ -158,15 +162,15 @@ Parameters:
 Redirect to another URL:
 
 ```python
-from django_bolt.responses import Redirect
+from django_bolt.responses import RedirectResponse
 
 @api.get("/old-page")
 async def old_page():
-    return Redirect("/new-page")
+    return RedirectResponse("/new-page")
 
 @api.get("/external")
 async def external():
-    return Redirect("https://example.com", status_code=302)
+    return RedirectResponse("https://example.com", status_code=302)
 ```
 
 Redirect status codes:
@@ -181,14 +185,14 @@ Redirect status codes:
 
 ### In-memory files
 
-Use `File` for small files that can be loaded into memory:
+Use `BufferedFileResponse` for small files that can be loaded into memory:
 
 ```python
-from django_bolt.responses import File
+from django_bolt.responses import BufferedFileResponse
 
 @api.get("/download")
 async def download():
-    return File(
+    return BufferedFileResponse(
         "/path/to/file.pdf",
         filename="document.pdf",
         media_type="application/pdf"
@@ -304,7 +308,7 @@ async def options_items():
 Use the `.set_cookie()` method on any response type:
 
 ```python
-from django_bolt import Response, JSON
+from django_bolt import Response
 
 @api.post("/login")
 async def login():
@@ -323,9 +327,11 @@ To keep other text in a cookie, encode it first, for example with `urllib.parse.
 Pass additional options to control cookie behavior:
 
 ```python
+from django_bolt import JSONResponse
+
 @api.post("/login")
 async def login():
-    return JSON({"message": "Logged in"}).set_cookie(
+    return JSONResponse({"message": "Logged in"}).set_cookie(
         name="session",
         value="abc123",
         max_age=3600,           # Expires in 3600 seconds
@@ -403,20 +409,20 @@ async def refresh():
 The `.set_cookie()` and `.delete_cookie()` methods work on all response types:
 
 ```python
-from django_bolt import Response, JSON, StreamingResponse
-from django_bolt.responses import HTML, PlainText, Redirect
+from django_bolt import JSONResponse, Response, StreamingResponse
+from django_bolt.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 # JSON
-JSON({"ok": True}).set_cookie("api_token", "secret")
+JSONResponse({"ok": True}).set_cookie("api_token", "secret")
 
 # HTML
-HTML("<h1>Welcome</h1>").set_cookie("visited", "true")
+HTMLResponse("<h1>Welcome</h1>").set_cookie("visited", "true")
 
 # PlainText
-PlainText("OK").set_cookie("status", "checked")
+PlainTextResponse("OK").set_cookie("status", "checked")
 
 # Redirect with cookie (e.g., after login)
-Redirect("/dashboard").set_cookie("just_logged_in", "1", max_age=5)
+RedirectResponse("/dashboard").set_cookie("just_logged_in", "1", max_age=5)
 
 # Streaming response
 StreamingResponse(generate()).set_cookie("stream_id", "12345")
@@ -470,14 +476,16 @@ async def get_user(user_id: int) -> User:
     return {"id": user_id, "username": "john", "email": "john@example.com"}
 ```
 
-The schema describes the body of the default status code of the route. Bolt validates a `JSON` or `Response` only when its status code is that default. A response with another status code, such as a 400 with a map of field errors, is encoded as-is. To document other status codes, use the per-status-code form below. It does not validate them either.
+The schema describes the body of the default status code of the route. Bolt validates a `JSONResponse` or `Response` only when its status code is that default. A response with another status code, such as a 400 with a map of field errors, is encoded as-is. To document other status codes, use the per-status-code form below. It does not validate them either.
 
 ```python
+from django_bolt import JSONResponse
+
 @api.post("/users", status_code=201)
 async def create_user(body: UserCreate) -> User:
     if await username_taken(body.username):
-        return JSON({"username": ["Already taken."]}, status_code=400)  # not validated
-    return JSON(await create(body), status_code=201)  # validated as User
+        return JSONResponse({"username": ["Already taken."]}, status_code=400)  # not validated
+    return JSONResponse(await create(body), status_code=201)  # validated as User
 ```
 
 ### Per-status-code response schemas
@@ -509,10 +517,10 @@ return 200, {"id": 1, "name": "Alice"}   # documented as Item
 return 404, {"detail": "Not found"}       # documented as Error
 ```
 
-**JSON() return** — `JSON(data, status_code=...)` also selects the schema:
+**JSONResponse() return** — `JSONResponse(data, status_code=...)` also selects the schema:
 
 ```python
-return JSON({"detail": "Not found"}, status_code=404)
+return JSONResponse({"detail": "Not found"}, status_code=404)
 ```
 
 **Bare return** — A plain dict or list uses the default status code (lowest 2xx in the map):

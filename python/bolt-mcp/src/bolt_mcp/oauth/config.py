@@ -165,12 +165,12 @@ class AuthorizationServer:
         a ``https → http://localhost`` 302 (Firefox HTTPS-Only mode). Override to
         customize how the code reaches the client.
         """
-        from django_bolt.responses import HTML, Redirect  # noqa: PLC0415
+        from django_bolt.responses import HTMLResponse, RedirectResponse  # noqa: PLC0415
 
         from . import consent  # noqa: PLC0415
 
         if consent.is_loopback_uri(redirect_url):
             # The page carries a live code: never cache it, never leak a referrer.
             headers = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
-            return HTML(consent.code_delivery_page(redirect_url), headers=headers)
-        return Redirect(redirect_url, status_code=302)
+            return HTMLResponse(consent.code_delivery_page(redirect_url), headers=headers)
+        return RedirectResponse(redirect_url, status_code=302)

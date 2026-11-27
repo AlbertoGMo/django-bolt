@@ -282,7 +282,7 @@ class GatewayTimeout(ServerException):
 
 
 class ResponseFileNotFound(FileNotFoundError):
-    """The path of a ``FileResponse`` or a ``File`` names no regular file. Bolt answers 404.
+    """The path of a ``FileResponse`` or a ``BufferedFileResponse`` names no regular file. Bolt answers 404.
 
     Only these responses raise it. A ``FileNotFoundError`` of handler code is
     a server fault, and Bolt answers 500.

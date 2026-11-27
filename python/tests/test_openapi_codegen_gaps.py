@@ -27,11 +27,11 @@ from django_bolt.openapi import OpenAPIConfig
 from django_bolt.openapi.schema_generator import OpenAPIStrictError, SchemaGenerator
 from django_bolt.pagination import PageNumberPagination, paginate
 from django_bolt.responses import (
-    HTML,
+    BufferedFileResponse,
     EventSourceResponse,
-    File,
-    PlainText,
-    Redirect,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
     StreamingResponse,
 )
 from django_bolt.serializers import Serializer
@@ -290,9 +290,9 @@ def test_include_in_schema_false_hides_route_in_prefixed_api():
 @pytest.mark.parametrize(
     ("response_class", "media_type", "expected_schema"),
     [
-        (HTML, "text/html", {"type": "string"}),
-        (PlainText, "text/plain", {"type": "string"}),
-        (File, "application/octet-stream", {"type": "string", "format": "binary"}),
+        (HTMLResponse, "text/html", {"type": "string"}),
+        (PlainTextResponse, "text/plain", {"type": "string"}),
+        (BufferedFileResponse, "application/octet-stream", {"type": "string", "format": "binary"}),
         (StreamingResponse, "application/octet-stream", {"type": "string", "format": "binary"}),
         (EventSourceResponse, "text/event-stream", {"type": "string"}),
     ],
@@ -314,9 +314,9 @@ def test_response_class_sets_media_type_instead_of_json_object(response_class, m
 def test_response_class_redirect_documents_3xx_without_content():
     api = BoltAPI(openapi_config=_config())
 
-    @api.get("/go", response_class=Redirect)
+    @api.get("/go", response_class=RedirectResponse)
     async def go():
-        return Redirect("/elsewhere")
+        return RedirectResponse("/elsewhere")
 
     schema = _get_schema(api)
     responses = schema["paths"]["/go"]["get"]["responses"]
@@ -375,7 +375,7 @@ def test_strict_mode_ignores_routes_excluded_from_schema():
     async def untyped():
         return {"a": 1}
 
-    @api.get("/pixel.gif", response_class=File)
+    @api.get("/pixel.gif", response_class=BufferedFileResponse)
     async def pixel():
         pass
 

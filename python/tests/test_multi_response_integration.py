@@ -8,7 +8,7 @@ verifying end-to-end behavior of dict-based response_model.
 from __future__ import annotations
 
 from django_bolt import BoltAPI
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 from django_bolt.serializers import Serializer
 from django_bolt.testing import TestClient
 
@@ -71,17 +71,17 @@ def test_tuple_400_error():
 
 
 # ============================================================================
-# 3. JSON() return with status_code=404
+# 3. JSONResponse() return with status_code=404
 # ============================================================================
 
 
 def test_json_response_404():
-    """JSON(data, status_code=404) returns 404 with validated body."""
+    """JSONResponse(data, status_code=404) returns 404 with validated body."""
     api = BoltAPI()
 
     @api.get("/items/{item_id}", response_model={200: OkSchema, 404: ErrorSchema})
     async def get_item(item_id: int):
-        return JSON({"detail": "Not found"}, status_code=404)
+        return JSONResponse({"detail": "Not found"}, status_code=404)
 
     with TestClient(api) as client:
         response = client.get("/items/1")

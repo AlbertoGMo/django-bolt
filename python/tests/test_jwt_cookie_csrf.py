@@ -18,7 +18,7 @@ from django.test import override_settings
 
 from django_bolt import BoltAPI
 from django_bolt.auth import IsAuthenticated, JWTAuthentication, TokenPair, set_token_cookies
-from django_bolt.responses import PlainText
+from django_bolt.responses import PlainTextResponse
 from django_bolt.testing import TestClient
 
 SECRET = "cookie-csrf-secret"
@@ -208,7 +208,7 @@ class TestSetTokenCookies:
             access_claims={"exp": now + 900},
             refresh_claims={"exp": now + 7200},
         )
-        response = set_token_cookies(PlainText("ok"), pair, refresh_path="/auth/refresh")
+        response = set_token_cookies(PlainTextResponse("ok"), pair, refresh_path="/auth/refresh")
         cookies = {c.name: c for c in response._cookies}
 
         assert set(cookies) == {"access_token", "refresh_token"}
@@ -231,7 +231,7 @@ class TestSetTokenCookies:
             refresh_claims={"exp": now + 7200},
         )
         response = set_token_cookies(
-            PlainText("ok"),
+            PlainTextResponse("ok"),
             pair,
             access_cookie="a_cookie",
             refresh_cookie="r_cookie",
@@ -260,7 +260,7 @@ class TestSetTokenCookies:
             access_claims={"exp": now + 900},
             refresh_claims={"exp": now + 7200},
         )
-        response = set_token_cookies(PlainText("ok"), pair)
+        response = set_token_cookies(PlainTextResponse("ok"), pair)
         cookies = {c.name: c for c in response._cookies}
 
         assert cookies["refresh_token"].path == "/"
@@ -275,7 +275,7 @@ class TestSetTokenCookies:
             access_claims={"exp": now - 100},
             refresh_claims={"exp": now - 100},
         )
-        response = set_token_cookies(PlainText("ok"), pair)
+        response = set_token_cookies(PlainTextResponse("ok"), pair)
 
         assert [c.max_age for c in response._cookies] == [0, 0]
 
@@ -287,6 +287,6 @@ class TestSetTokenCookies:
             access_claims={"exp": now + 900},
             refresh_claims={},
         )
-        response = set_token_cookies(PlainText("ok"), pair)
+        response = set_token_cookies(PlainTextResponse("ok"), pair)
         names = {c.name for c in response._cookies}
         assert names == {"access_token"}

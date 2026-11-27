@@ -17,7 +17,7 @@ import pytest
 from django_bolt import BoltAPI, Depends
 from django_bolt.openapi.config import OpenAPIConfig
 from django_bolt.openapi.schema_generator import SchemaGenerator
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 from django_bolt.serialization import (
     serialize_response,
     serialize_response_sync,
@@ -91,17 +91,17 @@ def test_tuple_400_validates_against_error_schema():
 
 
 # ============================================================================
-# 3. JSON(data, status_code=404) selects 404 schema
+# 3. JSONResponse(data, status_code=404) selects 404 schema
 # ============================================================================
 
 
 def test_json_response_selects_schema_by_status_code():
-    """JSON(data, status_code=404) selects the 404 schema."""
+    """JSONResponse(data, status_code=404) selects the 404 schema."""
     api = BoltAPI()
 
     @api.get("/items/{item_id}", response_model={200: OkSchema, 404: ErrorSchema})
     async def get_item(item_id: int):
-        return JSON({"detail": "Not found"}, status_code=404)
+        return JSONResponse({"detail": "Not found"}, status_code=404)
 
     with TestClient(api) as client:
         r = client.get("/items/1")
@@ -277,12 +277,12 @@ def test_sync_handler_multi_response_error():
 
 
 def test_sync_json_response_multi():
-    """Sync handler with JSON() return selects schema by status code."""
+    """Sync handler with JSONResponse() return selects schema by status code."""
     api = BoltAPI()
 
     @api.get("/items/{item_id}", response_model={200: OkSchema, 404: ErrorSchema})
     def get_item(item_id: int):
-        return JSON({"detail": "Not found"}, status_code=404)
+        return JSONResponse({"detail": "Not found"}, status_code=404)
 
     with TestClient(api) as client:
         r = client.get("/items/1")
@@ -898,11 +898,11 @@ def test_a_serializer_entry_converts_model_instances(is_async):
 
         @api.get("/json", response_model=responses)
         async def as_json():
-            return JSON([article async for article in Article.objects.all()], status_code=200)
+            return JSONResponse([article async for article in Article.objects.all()], status_code=200)
 
         @api.get("/json-created", response_model=responses)
         async def as_json_created():
-            return JSON([article async for article in Article.objects.all()], status_code=201)
+            return JSONResponse([article async for article in Article.objects.all()], status_code=201)
 
     else:
 
@@ -912,11 +912,11 @@ def test_a_serializer_entry_converts_model_instances(is_async):
 
         @api.get("/json", response_model=responses)
         def as_json():
-            return JSON(list(Article.objects.all()), status_code=200)
+            return JSONResponse(list(Article.objects.all()), status_code=200)
 
         @api.get("/json-created", response_model=responses)
         def as_json_created():
-            return JSON(list(Article.objects.all()), status_code=201)
+            return JSONResponse(list(Article.objects.all()), status_code=201)
 
     article = Article.objects.create(title="One", content="First", author="A")
     with TestClient(api) as client:

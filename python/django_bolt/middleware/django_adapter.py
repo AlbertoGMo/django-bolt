@@ -34,7 +34,8 @@ from ..middleware_response import (
     _response_type_content_type,
     _split_content_type_headers,
 )
-from ..serialization import _BOLT_RESPONSE_TYPES, serialize_bolt_response
+from ..responses import BoltResponse
+from ..serialization import serialize_bolt_response
 
 try:
     from asgiref.sync import (
@@ -95,7 +96,6 @@ _PRESERVED_BODY_ATTR = "_bolt_preserved_body"
 _PRESERVED_BODY_KIND_ATTR = "_bolt_preserved_body_kind"
 _PRESERVED_BODY_KINDS = frozenset((_BODY_FILE, _BODY_STREAM))
 _REBUILT_BODY_HEADER_NAMES = frozenset(("content-length", "transfer-encoding"))
-_MIDDLEWARE_RESPONSE_TYPES = (MiddlewareResponse, *_BOLT_RESPONSE_TYPES)
 # Attributes that HttpRequest.__init__ sets, and those that Bolt copies by name.
 # All other public attributes come from middleware and go to request.state.
 # This is a literal set: HttpRequest() needs configured settings, and
@@ -1285,13 +1285,13 @@ def _to_django_response(response: Response) -> HttpResponse:
     """Convert Bolt Response/MiddlewareResponse to Django HttpResponse.
 
     Also handles Django HttpResponse pass-through (from decorators like @login_required).
-    A Bolt response object, such as HTML or Redirect, becomes a MiddlewareResponse first.
+    A Bolt response object, such as HTMLResponse or RedirectResponse, becomes a MiddlewareResponse first.
     """
     # Fast path: if already a Django HttpResponse, return as-is
     if isinstance(response, HttpResponse):
         return response
 
-    if response.__class__ is not MiddlewareResponse and isinstance(response, _BOLT_RESPONSE_TYPES):
+    if response.__class__ is not MiddlewareResponse and isinstance(response, BoltResponse):
         response = MiddlewareResponse.from_tuple(serialize_bolt_response(response))
 
     # Handle different response types
@@ -1343,12 +1343,12 @@ def _as_django_response(response: Any) -> Any:
     """Return a Django response when middleware answers with a Bolt response.
 
     Django middleware hooks and ``__call__`` middleware may return a Bolt
-    response, for example a ``Redirect``. Convert it before the next middleware
+    response, for example a ``RedirectResponse``. Convert it before the next middleware
     sees it, so headers and cookies stay editable as in a normal Django stack.
     """
     if isinstance(response, HttpResponse):
         return response
-    if isinstance(response, _MIDDLEWARE_RESPONSE_TYPES):
+    if isinstance(response, BoltResponse):
         return _to_django_response(response)
     return response
 

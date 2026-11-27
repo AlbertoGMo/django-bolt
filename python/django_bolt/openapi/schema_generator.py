@@ -17,12 +17,12 @@ from django.conf import settings as django_settings
 
 from ..datastructures import UploadFile
 from ..responses import (
-    HTML,
+    BufferedFileResponse,
     EventSourceResponse,
-    File,
     FileResponse,
-    PlainText,
-    Redirect,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
     StreamingResponse,
 )
 from ..serializers.fields import _FieldMarker
@@ -64,14 +64,14 @@ class OpenAPIStrictError(ValueError):
     """
 
 
-# ``response_class`` → (media type, body schema). ``Redirect`` is handled
+# ``response_class`` → (media type, body schema). ``RedirectResponse`` is handled
 # separately (3xx, no body). Order matters: subclasses before their bases.
 _RESPONSE_CLASS_MEDIA: tuple[tuple[type, str, Schema], ...] = (
-    (HTML, "text/html", Schema(type="string")),
-    (PlainText, "text/plain", Schema(type="string")),
+    (HTMLResponse, "text/html", Schema(type="string")),
+    (PlainTextResponse, "text/plain", Schema(type="string")),
     (EventSourceResponse, "text/event-stream", Schema(type="string")),
     (StreamingResponse, "application/octet-stream", Schema(type="string", format="binary")),
-    (File, "application/octet-stream", Schema(type="string", format="binary")),
+    (BufferedFileResponse, "application/octet-stream", Schema(type="string", format="binary")),
     (FileResponse, "application/octet-stream", Schema(type="string", format="binary")),
 )
 
@@ -1101,7 +1101,7 @@ class SchemaGenerator:
             has_type = bool(response_type) and response_type != inspect._empty
             media = _response_class_media(response_class)
 
-            if response_class is not None and issubclass(response_class, Redirect):
+            if response_class is not None and issubclass(response_class, RedirectResponse):
                 # A redirect has no body; the default 200 is meaningless here.
                 status = default_status if default_status != 200 else 307
                 responses[str(status)] = OpenAPIResponse(

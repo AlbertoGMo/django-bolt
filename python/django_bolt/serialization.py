@@ -39,13 +39,14 @@ from .concurrency import run_in_orm_executor
 from .cookies import Cookie
 from .exceptions import ResponseValidationError, UnloadedRelationError
 from .responses import (
-    HTML,
-    JSON,
+    BoltResponse,
+    BufferedFileResponse,
     EventSourceResponse,
-    File,
     FileResponse,
-    PlainText,
-    Redirect,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
     ServerSentEvent,
     StreamingResponse,
     format_sse_event,
@@ -184,17 +185,9 @@ def _convert_serializers(result: Any) -> Any:
     return result
 
 
-_RESPONSE_INSTANCE_TYPES = (
-    JSON,
-    PlainText,
-    HTML,
-    Redirect,
-    File,
-    FileResponse,
-    StreamingResponse,
-    ResponseClass,
-    DjangoHttpResponse,
-)
+# Every Bolt response shares one base. Django responses stay a separate
+# boundary because Bolt does not build them.
+_RESPONSE_INSTANCE_TYPES = (BoltResponse, DjangoHttpResponse)
 _STATIC_RESPONSE_META = {
     "json": _RESPONSE_META_JSON,
     "plaintext": _RESPONSE_META_PLAINTEXT,
@@ -953,7 +946,8 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
 
         raise TypeError(
             f"Handler returned unsupported type {type(result).__name__!r}. "
-            f"Return dict, list, or a Bolt response type (JSON, PlainText, HTML, Redirect, etc.)"
+            "Return dict, list, or a BoltResponse "
+            "(JSONResponse, PlainTextResponse, HTMLResponse, RedirectResponse, etc.)"
         )
 
     def data_handler_sync(result: Any, status_code: int | None = None) -> ResponseWireV1:
@@ -997,7 +991,8 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
 
         raise TypeError(
             f"Handler returned unsupported type {type(result).__name__!r}. "
-            f"Return dict, list, or a Bolt response type (JSON, PlainText, HTML, Redirect, etc.)"
+            "Return dict, list, or a BoltResponse "
+            "(JSONResponse, PlainTextResponse, HTMLResponse, RedirectResponse, etc.)"
         )
 
     # The response type describes the body of the default status code only. A
@@ -1006,9 +1001,9 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
     # come from ``response_model={code: type}``.
     async def response_type_handler(result: Any) -> ResponseWireV1:
         # The lookup gives an exact response type its own class. This check only skips it.
-        if (cls := result.__class__) is not JSON and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
+        if (cls := result.__class__) is not JSONResponse and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
             cls = _response_base_class(result)
-        if cls is JSON:
+        if cls is JSONResponse:
             if validator_async is not None and result.status_code == default_status_code:
                 try:
                     validated = await validator_async(result.data)
@@ -1045,9 +1040,9 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
 
     def response_type_handler_sync(result: Any) -> ResponseWireV1:
         # The lookup gives an exact response type its own class. This check only skips it.
-        if (cls := result.__class__) is not JSON and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
+        if (cls := result.__class__) is not JSONResponse and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
             cls = _response_base_class(result)
-        if cls is JSON:
+        if cls is JSONResponse:
             if validator_sync is not None and result.status_code == default_status_code:
                 try:
                     validated = validator_sync(result.data)
@@ -1088,16 +1083,23 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
     meta["_response_type_handler_sync"] = response_type_handler_sync
 
 
-_BOLT_RESPONSE_TYPES = _RESPONSE_INSTANCE_TYPES[:-1]
+_RESPONSE_KIND_CLASSES = {
+    "json": JSONResponse,
+    "response": ResponseClass,
+    "plaintext": PlainTextResponse,
+    "html": HTMLResponse,
+    "redirect": RedirectResponse,
+    "buffered_file": BufferedFileResponse,
+    "file": FileResponse,
+    "stream": StreamingResponse,
+}
 
 
 def _response_base_class(result: Any) -> type:
-    """Return the response type of an instance of a subclass, for example a Django redirect."""
-    for cls in _BOLT_RESPONSE_TYPES:
-        if isinstance(result, cls):
-            return cls
-    # serialize_response sends only the response types, and Django's is the last of them.
-    return DjangoHttpResponse
+    """Return the dispatch class of a response subclass or a Django response."""
+    if isinstance(result, DjangoHttpResponse):
+        return DjangoHttpResponse
+    return _RESPONSE_KIND_CLASSES.get(getattr(result, "_response_kind", None), ResponseClass)
 
 
 def serialize_response(result: Any, meta: HandlerMetadata | dict[str, Any]) -> Coroutine[Any, Any, ResponseWireV1]:
@@ -1148,7 +1150,7 @@ def _serialize_json_payload_sync(
     return _wire_bytes(status_code, _RESPONSE_META_JSON, _json.encode(result))
 
 
-def serialize_plaintext_response(result: PlainText) -> ResponseWireV1:
+def serialize_plaintext_response(result: PlainTextResponse) -> ResponseWireV1:
     """Serialize plain text response.
 
     Uses the new ResponseMeta tuple format for Rust-side header building.
@@ -1158,7 +1160,7 @@ def serialize_plaintext_response(result: PlainText) -> ResponseWireV1:
     return _wire_bytes(result.status_code, resp_meta, result.to_bytes())
 
 
-def serialize_html_response(result: HTML) -> ResponseWireV1:
+def serialize_html_response(result: HTMLResponse) -> ResponseWireV1:
     """Serialize HTML response.
 
     Uses the new ResponseMeta tuple format for Rust-side header building.
@@ -1168,7 +1170,7 @@ def serialize_html_response(result: HTML) -> ResponseWireV1:
     return _wire_bytes(result.status_code, resp_meta, result.to_bytes())
 
 
-def serialize_redirect_response(result: Redirect) -> ResponseWireV1:
+def serialize_redirect_response(result: RedirectResponse) -> ResponseWireV1:
     """Serialize redirect response.
 
     Uses the new ResponseMeta tuple format for Rust-side header building.
@@ -1211,7 +1213,7 @@ def serialize_django_response(result: DjangoHttpResponse) -> ResponseWireV1:
     return _wire_bytes(result.status_code, meta, result.content)
 
 
-def serialize_file_response(result: File) -> ResponseWireV1:
+def serialize_file_response(result: BufferedFileResponse) -> ResponseWireV1:
     """Serialize file response.
 
     Uses the new ResponseMeta tuple format for Rust-side header building.
@@ -1274,20 +1276,20 @@ def serialize_json_data_sync(result: Any, status_code: int) -> ResponseWireV1:
     return _wire_bytes(status_code, _RESPONSE_META_JSON, _json.encode(result))
 
 
-# The response types that need no route data, and their serializers. JSON and
-# Response use the validator of the route, so the route handlers serialize them.
+# The response types that need no route data, and their serializers.
+# JSONResponse and Response use the route validator, so route handlers serialize them.
 _RESPONSE_SERIALIZERS: dict[type, Callable[[Any], ResponseWireV1]] = {
-    PlainText: serialize_plaintext_response,
-    HTML: serialize_html_response,
-    Redirect: serialize_redirect_response,
-    File: serialize_file_response,
+    PlainTextResponse: serialize_plaintext_response,
+    HTMLResponse: serialize_html_response,
+    RedirectResponse: serialize_redirect_response,
+    BufferedFileResponse: serialize_file_response,
     FileResponse: serialize_file_streaming_response,
     StreamingResponse: _to_stream_wire,
     EventSourceResponse: _to_stream_wire,
     DjangoHttpResponse: serialize_django_response,
 }
 # The exact classes that the route handlers dispatch on.
-_RESPONSE_CLASSES = frozenset((JSON, ResponseClass, *_RESPONSE_SERIALIZERS))
+_RESPONSE_CLASSES = frozenset((JSONResponse, ResponseClass, *_RESPONSE_SERIALIZERS))
 
 
 def serialize_bolt_response(result: Any) -> ResponseWireV1:
@@ -1297,9 +1299,9 @@ def serialize_bolt_response(result: Any) -> ResponseWireV1:
     Bolt applies no response validation. ``result`` must be an instance of a
     Bolt response type.
     """
-    if (cls := result.__class__) is not JSON and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
+    if (cls := result.__class__) is not JSONResponse and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
         cls = _response_base_class(result)
-    if cls is JSON:
+    if cls is JSONResponse:
         cookies = getattr(result, "_cookies", None)
         return _wire_bytes(result.status_code, _build_wire_meta("json", result.headers, cookies), result.to_bytes())
     if cls is ResponseClass:

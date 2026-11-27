@@ -9,7 +9,7 @@ from __future__ import annotations
 from django.http import HttpResponse
 
 from django_bolt import BoltAPI
-from django_bolt.responses import JSON, Response
+from django_bolt.responses import JSONResponse, Response
 
 api = BoltAPI()
 
@@ -26,7 +26,7 @@ async def delete_response() -> None:
 
 @api.delete("/json", status_code=204)
 async def delete_json() -> None:
-    return JSON({"deleted": True}, status_code=204)
+    return JSONResponse({"deleted": True}, status_code=204)
 
 
 @api.delete("/django", status_code=204)

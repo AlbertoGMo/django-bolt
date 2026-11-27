@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from django_bolt.openapi.diagnostics import assert_json_safe
 from django_bolt.openapi.plugins import JsonRenderPlugin, YamlRenderPlugin
 from django_bolt.openapi.schema_generator import SchemaGenerator
-from django_bolt.responses import HTML, JSON, PlainText
+from django_bolt.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 if TYPE_CHECKING:
     from django_bolt.api import BoltAPI
@@ -63,7 +63,7 @@ class OpenAPIRouteRegistrar:
             try:
                 schema = self._get_schema()
                 rendered = json_plugin.render(schema, "")
-                return JSON(rendered, status_code=200, headers={"content-type": json_plugin.media_type})
+                return JSONResponse(rendered, status_code=200, headers={"content-type": json_plugin.media_type})
             except Exception as e:
                 raise Exception(f"Failed to generate OpenAPI JSON schema: {type(e).__name__}: {str(e)}") from e
 
@@ -83,7 +83,7 @@ class OpenAPIRouteRegistrar:
             """Serve OpenAPI schema as YAML."""
             schema = self._get_schema()
             rendered = yaml_plugin.render(schema, "")
-            return PlainText(rendered, status_code=200, headers={"content-type": yaml_plugin.media_type})
+            return PlainTextResponse(rendered, status_code=200, headers={"content-type": yaml_plugin.media_type})
 
         self.api._route_decorator(
             "GET",
@@ -98,7 +98,7 @@ class OpenAPIRouteRegistrar:
             """Serve OpenAPI schema as YAML (alternative extension)."""
             schema = self._get_schema()
             rendered = yaml_plugin.render(schema, "")
-            return PlainText(rendered, status_code=200, headers={"content-type": yaml_plugin.media_type})
+            return PlainTextResponse(rendered, status_code=200, headers={"content-type": yaml_plugin.media_type})
 
         self.api._route_decorator(
             "GET",
@@ -146,11 +146,11 @@ class OpenAPIRouteRegistrar:
                 # Create closure to capture plugin reference
                 def make_handler(p):
                     response_class = (
-                        JSON
+                        JSONResponse
                         if isinstance(p, JsonRenderPlugin)
-                        else PlainText
+                        else PlainTextResponse
                         if isinstance(p, YamlRenderPlugin)
-                        else HTML
+                        else HTMLResponse
                     )
 
                     async def ui_handler(request):
@@ -194,7 +194,7 @@ class OpenAPIRouteRegistrar:
             # Capture plugin in closure
             def make_root_handler(p, url):
                 response_class = (
-                    JSON if isinstance(p, JsonRenderPlugin) else PlainText if isinstance(p, YamlRenderPlugin) else HTML
+                    JSONResponse if isinstance(p, JsonRenderPlugin) else PlainTextResponse if isinstance(p, YamlRenderPlugin) else HTMLResponse
                 )
 
                 async def openapi_root_handler(request):

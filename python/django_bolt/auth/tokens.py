@@ -371,9 +371,8 @@ def set_token_cookies(
     short-lived access token rides along on every call. Cookie ``max_age`` is
     derived from each token's own ``exp`` claim.
 
-    Requires a response object exposing ``set_cookie`` (django-bolt's
-    ``Response``/``PlainText``/``JSON`` responses, or Django's
-    ``HttpResponse``). Returns the response for chaining.
+    Requires a response object with ``set_cookie``: a ``BoltResponse`` or a
+    Django ``HttpResponse``. Returns the response for chaining.
     """
     now = int(time.time())
     access_max_age = max(0, int(pair.access_claims["exp"]) - now)

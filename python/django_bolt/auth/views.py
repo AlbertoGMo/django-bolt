@@ -9,7 +9,7 @@ import msgspec
 from django.contrib.auth import aauthenticate
 
 from django_bolt.exceptions import HTTPException
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 
 from .backends import JWTAuthentication
 from .guards import IsAuthenticated
@@ -60,7 +60,7 @@ class JWTAuthViews:
     async def _authenticate(self, request: Any, credentials: LoginCredentials) -> Any | None:
         return await aauthenticate(request=request, username=credentials.username, password=credentials.password)
 
-    def _clear_cookies(self, response: JSON) -> JSON:
+    def _clear_cookies(self, response: JSONResponse) -> JSONResponse:
         response.delete_cookie(self.access_cookie, path="/")
         response.delete_cookie(self.refresh_cookie, path=self.prefix)
         return response
@@ -106,7 +106,7 @@ class JWTAuthViews:
                 method="pwd",
             )
             return set_token_cookies(
-                JSON({"ok": True}),
+                JSONResponse({"ok": True}),
                 pair,
                 access_cookie=self.access_cookie,
                 refresh_cookie=self.refresh_cookie,
@@ -133,7 +133,7 @@ class JWTAuthViews:
             except TokenRotationError:
                 raise HTTPException(status_code=401, detail="Invalid token") from None
             return set_token_cookies(
-                JSON({"ok": True}),
+                JSONResponse({"ok": True}),
                 pair,
                 access_cookie=self.access_cookie,
                 refresh_cookie=self.refresh_cookie,
@@ -151,7 +151,7 @@ class JWTAuthViews:
         async def logout(request: Any):
             claims = await self._require_live_refresh(request)
             await self.store.revoke_family(claims["fam"], exp=claims.get("exp"))
-            return self._clear_cookies(JSON({"ok": True}))
+            return self._clear_cookies(JSONResponse({"ok": True}))
 
         @api.post(
             f"{self.prefix}/logout-all",
@@ -163,4 +163,4 @@ class JWTAuthViews:
         async def logout_all(request: Any):
             await self._require_live_refresh(request)
             await self.store.bump_user_version(request["context"]["user_id"])
-            return self._clear_cookies(JSON({"ok": True}))
+            return self._clear_cookies(JSONResponse({"ok": True}))

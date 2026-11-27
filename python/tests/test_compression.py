@@ -12,7 +12,7 @@ import pytest
 
 from django_bolt import BoltAPI
 from django_bolt.middleware import CompressionConfig, no_compress, skip_middleware
-from django_bolt.responses import HTML, PlainText, Response, StreamingResponse
+from django_bolt.responses import HTMLResponse, PlainTextResponse, Response, StreamingResponse
 from django_bolt.testing import TestClient
 
 
@@ -214,11 +214,11 @@ def test_compression_with_different_content_types():
 
     @api.get("/text")
     async def text_route():
-        return PlainText("x" * 1000)
+        return PlainTextResponse("x" * 1000)
 
     @api.get("/html")
     async def html_route():
-        return HTML("<html><body>" + "x" * 1000 + "</body></html>")
+        return HTMLResponse("<html><body>" + "x" * 1000 + "</body></html>")
 
     client = TestClient(api, use_http_layer=True)
 

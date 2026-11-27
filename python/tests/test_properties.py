@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 
 from django_bolt import BoltAPI
 from django_bolt.param_functions import Cookie, Form, Query
-from django_bolt.responses import JSON, FileResponse
+from django_bolt.responses import FileResponse, JSONResponse
 from django_bolt.testing import TestClient
 
 api = BoltAPI()
@@ -104,7 +104,7 @@ async def cookie_map(request):
 
 @api.get("/set-cookie")
 async def set_cookie(v: str):
-    return JSON({}).set_cookie("k", v)
+    return JSONResponse({}).set_cookie("k", v)
 
 
 TYPED_PATHS = ["/int", "/float", "/bool", "/uuid", "/decimal", "/date", "/datetime", "/time"]

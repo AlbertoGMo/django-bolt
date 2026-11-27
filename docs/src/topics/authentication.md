@@ -404,7 +404,7 @@ password, magic link, OAuth callback, or any other flow:
 from django.contrib.auth import aauthenticate
 from django_bolt.auth import create_token_pair, set_token_cookies
 from django_bolt.exceptions import Unauthorized
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 
 @api.post("/auth/login")
 async def login(credentials: LoginRequest):
@@ -416,7 +416,7 @@ async def login(credentials: LoginRequest):
         raise Unauthorized(detail="Invalid credentials")
 
     pair = create_token_pair(user, method="pwd")
-    response = JSON({"status": "ok"})
+    response = JSONResponse({"status": "ok"})
     return set_token_cookies(response, pair, refresh_path="/auth/refresh")
 ```
 
@@ -450,7 +450,7 @@ from django_bolt.auth import (
     set_token_cookies,
 )
 from django_bolt.exceptions import Unauthorized
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 
 store = DjangoCacheRevocation()
 
@@ -466,7 +466,7 @@ async def refresh(request):
     except TokenRotationError:
         raise Unauthorized(detail="Invalid refresh token")
 
-    response = JSON({"status": "ok"})
+    response = JSONResponse({"status": "ok"})
     return set_token_cookies(response, pair, refresh_path="/auth/refresh")
 ```
 

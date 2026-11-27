@@ -8,11 +8,17 @@ import msgspec
 import pytest
 from django.test import override_settings
 
-from django_bolt import JSON, BoltAPI, Response, StreamingResponse
+from django_bolt import BoltAPI, JSONResponse, Response, StreamingResponse
 from django_bolt.exceptions import HTTPException
 from django_bolt.param_functions import Cookie, Depends, Form, Header, Query
 from django_bolt.param_functions import File as FileParam
-from django_bolt.responses import HTML, File, FileResponse, PlainText, Redirect
+from django_bolt.responses import (
+    BufferedFileResponse,
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
 from django_bolt.serializers import Serializer, field_validator
 from django_bolt.testing import TestClient
 
@@ -23,8 +29,9 @@ def api():
     Create and return a BoltAPI instance configured with a comprehensive set of test routes.
 
     The returned API registers routes that exercise parameter binding (path, query, header, cookie, form, file),
-    response typing and conversion (plain text, bytes, JSON, HTML, file, redirect), streaming (sync and async generators,
-    SSE, typed async iterables), error handling, method handling (HEAD/OPTIONS), multipart uploads with size limits,
+    response typing and conversion (plain text, bytes, JSONResponse, HTMLResponse,
+    file, redirect), streaming (sync and async generators, SSE, typed async iterables),
+    error handling, method handling (HEAD/OPTIONS), multipart uploads with size limits,
     CORS behavior, and response model validation/coercion.
 
     Returns:
@@ -63,7 +70,7 @@ def api():
 
     @api.get("/json")
     async def ret_json():
-        return JSON({"x": 1}, status_code=201, headers={"X-Test": "1"})
+        return JSONResponse({"x": 1}, status_code=201, headers={"X-Test": "1"})
 
     @api.get("/req/{x}")
     async def req_only(req):
@@ -145,11 +152,11 @@ def api():
 
     @api.get("/header")
     async def get_header(x: Annotated[str, Header(alias="x-test")]):
-        return PlainText(x)
+        return PlainTextResponse(x)
 
     @api.get("/cookie")
     async def get_cookie(val: Annotated[str, Cookie(alias="session")]):
-        return PlainText(val)
+        return PlainTextResponse(val)
 
     @api.get("/exc")
     async def raise_exc():
@@ -157,17 +164,17 @@ def api():
 
     @api.get("/html")
     async def get_html():
-        return HTML("<h1>Hi</h1>")
+        return HTMLResponse("<h1>Hi</h1>")
 
     @api.get("/redirect")
     async def get_redirect():
-        return Redirect("/", status_code=302)
+        return RedirectResponse("/", status_code=302)
 
     THIS_FILE = os.path.abspath(__file__)
 
     @api.get("/file")
     async def get_file():
-        return File(THIS_FILE, filename="test_syntax.py")
+        return BufferedFileResponse(THIS_FILE, filename="test_syntax.py")
 
     @api.get("/fileresponse")
     async def get_fileresponse():
@@ -570,11 +577,11 @@ def test_redirect_sends_extra_headers_and_an_empty_body():
 
     @api.get("/extra")
     async def extra():
-        return Redirect("/a", headers={"X-Extra": "1"})
+        return RedirectResponse("/a", headers={"X-Extra": "1"})
 
     @api.get("/override")
     async def override():
-        return Redirect("/a", headers={"location": "/b"})
+        return RedirectResponse("/a", headers={"location": "/b"})
 
     with TestClient(api) as client:
         extra_response = client.get("/extra", follow_redirects=False)

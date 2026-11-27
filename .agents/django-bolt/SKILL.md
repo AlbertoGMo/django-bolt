@@ -343,8 +343,8 @@ async def update_settings(data: Annotated[UpdatePayload, Body()]):
 ### Response types
 
 ```python
-from django_bolt import BoltAPI, JSON, Response, StreamingResponse
-from django_bolt.responses import FileResponse, HTML, PlainText, Redirect
+from django_bolt import BoltAPI, JSONResponse, Response, StreamingResponse
+from django_bolt.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 
 api = BoltAPI()
 
@@ -358,7 +358,7 @@ async def auto_json():
 # Explicit JSON with custom status
 @api.post("/created")
 async def created():
-    return JSON({"id": 1, "created": True}, status_code=201)
+    return JSONResponse({"id": 1, "created": True}, status_code=201)
 
 
 # Response with custom headers and cookies
@@ -376,27 +376,27 @@ async def logout():
     return Response({"ok": True}).delete_cookie("session")
 
 
-# PlainText
+# PlainTextResponse
 @api.get("/text")
 async def text():
-    return PlainText("Hello, World!")
+    return PlainTextResponse("Hello, World!")
 
 
-# HTML
+# HTMLResponse
 @api.get("/page")
 async def page():
-    return HTML("<h1>Hello</h1><p>Welcome to the API</p>")
+    return HTMLResponse("<h1>Hello</h1><p>Welcome to the API</p>")
 
 
-# Redirect
+# RedirectResponse
 @api.get("/old-path")
 async def old_path():
-    return Redirect("/new-path")           # 307 temporary by default
+    return RedirectResponse("/new-path")   # 307 temporary by default
 
 
 @api.get("/moved")
 async def moved():
-    return Redirect("/new-location", status_code=301)  # permanent
+    return RedirectResponse("/new-location", status_code=301)  # permanent
 
 
 # File download

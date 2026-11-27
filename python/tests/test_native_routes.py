@@ -13,7 +13,7 @@ from django.core.management.base import CommandError
 from django_bolt import BoltAPI, _core
 from django_bolt.management.commands.runbolt import Command
 from django_bolt.middleware import CompressionConfig, cors
-from django_bolt.responses import JSON
+from django_bolt.responses import JSONResponse
 from django_bolt.testing import AsyncTestClient, TestClient
 
 
@@ -137,8 +137,8 @@ def test_head_response_has_no_body():
     assert response.content == b""
 
 
-def _kind(error, request) -> JSON:
-    return JSON({"kind": error.kind}, status_code=error.status)
+def _kind(error, request) -> JSONResponse:
+    return JSONResponse({"kind": error.kind}, status_code=error.status)
 
 
 @pytest.mark.parametrize(

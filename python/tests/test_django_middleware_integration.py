@@ -46,7 +46,15 @@ from django_bolt.middleware import (
 from django_bolt.middleware.django_adapter import _is_django_builtin_middleware, _route_sync_force
 from django_bolt.middleware_response import MiddlewareResponse
 from django_bolt.param_functions import Cookie, Header
-from django_bolt.responses import HTML, JSON, FileResponse, PlainText, Redirect, Response, StreamingResponse
+from django_bolt.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from django_bolt.testing import TestClient
 
 
@@ -1658,7 +1666,7 @@ class TestCSRFMiddleware:
         @api.get("/form")
         async def form_route(request):
             template = Template("<form method='post'>{% csrf_token %}<input name='value' value='x'></form>")
-            return HTML(template.render(RequestContext(request, {})))
+            return HTMLResponse(template.render(RequestContext(request, {})))
 
         @api.post("/submit")
         async def submit_route():
@@ -2741,7 +2749,7 @@ def test_django_cookie_attributes_reach_the_client(layout):
 
 class TestHandlerCookiesWithDjangoMiddleware:
     """
-    Cookies set by the handler (e.g. JSON(...).set_cookie(...)) must survive
+    Cookies set by the handler (e.g. JSONResponse(...).set_cookie(...)) must survive
     when django_middleware is configured. Previously they were silently
     dropped because _to_django_response() built a fresh HttpResponse without
     carrying _raw_cookies onto it, so Django middleware never saw them and
@@ -2759,7 +2767,7 @@ class TestHandlerCookiesWithDjangoMiddleware:
         @api.post("/login")
         async def login():
             return (
-                JSON({"ok": True})
+                JSONResponse({"ok": True})
                 .set_cookie(
                     name="access_token",
                     value="access-abc",
@@ -2800,7 +2808,7 @@ class TestHandlerCookiesWithDjangoMiddleware:
 
         @api.post("/login")
         async def login():
-            return JSON({"ok": True}).set_cookie(
+            return JSONResponse({"ok": True}).set_cookie(
                 name="session",
                 value="single-mw-cookie",
                 httponly=True,
@@ -3095,11 +3103,11 @@ class TestDjangoMiddlewareSeesTheQuery:
 def _add_routes_of_each_response_type(api: BoltAPI) -> None:
     @api.get("/html")
     async def html():
-        return HTML("<p>x</p>")
+        return HTMLResponse("<p>x</p>")
 
     @api.get("/plain")
     def plain():
-        return PlainText("x")
+        return PlainTextResponse("x")
 
     @api.get("/octet")
     async def octet():
@@ -3123,7 +3131,7 @@ def _add_routes_of_each_response_type(api: BoltAPI) -> None:
 
     @api.get("/redirect")
     async def redirect():
-        return Redirect("/target")
+        return RedirectResponse("/target")
 
 
 @pytest.mark.parametrize(
@@ -3298,13 +3306,13 @@ def _answers_with(make_response) -> type[Middleware]:
 
 _BOLT_RESPONSE_CASES = {
     "html": (
-        lambda: HTML("<p>x</p>", status_code=202, headers={"X-Own": "1"}),
+        lambda: HTMLResponse("<p>x</p>", status_code=202, headers={"X-Own": "1"}),
         202,
         "text/html; charset=utf-8",
         b"<p>x</p>",
     ),
-    "plain": (lambda: PlainText("hi", status_code=201), 201, "text/plain; charset=utf-8", b"hi"),
-    "json": (lambda: JSON({"a": 1}, status_code=201), 201, "application/json", b'{"a":1}'),
+    "plain": (lambda: PlainTextResponse("hi", status_code=201), 201, "text/plain; charset=utf-8", b"hi"),
+    "json": (lambda: JSONResponse({"a": 1}, status_code=201), 201, "application/json", b'{"a":1}'),
     "media-type": (
         lambda: Response("<b>2</b>", media_type="application/xml", headers={"X-Own": "1"}),
         200,
@@ -3317,7 +3325,7 @@ _BOLT_RESPONSE_CASES = {
         "text/xml",
         b"<b>2</b>",
     ),
-    "redirect": (lambda: Redirect("/elsewhere", headers={"X-Own": "1"}), 307, None, b""),
+    "redirect": (lambda: RedirectResponse("/elsewhere", headers={"X-Own": "1"}), 307, None, b""),
 }
 
 _DJANGO_MIDDLEWARE_WRAPPERS = [
@@ -3357,7 +3365,7 @@ class _BoltRedirectFromRequestHook:
         self.get_response = get_response
 
     def process_request(self, request):
-        return Redirect("/fixed/page", status_code=302, headers={"X-Own": "1"})
+        return RedirectResponse("/fixed/page", status_code=302, headers={"X-Own": "1"})
 
 
 class _BoltRedirectFromResponseHook:
@@ -3367,7 +3375,7 @@ class _BoltRedirectFromResponseHook:
         self.get_response = get_response
 
     def process_response(self, request, response):
-        return Redirect("/fixed/page", status_code=302, headers={"X-Own": "1"})
+        return RedirectResponse("/fixed/page", status_code=302, headers={"X-Own": "1"})
 
 
 class _BoltRedirectFromCall:
@@ -3377,7 +3385,7 @@ class _BoltRedirectFromCall:
         self.get_response = get_response
 
     def __call__(self, request):
-        return Redirect("/fixed/page", status_code=302, headers={"X-Own": "1"})
+        return RedirectResponse("/fixed/page", status_code=302, headers={"X-Own": "1"})
 
 
 def _django_response_hook_answers_with(make_response):
@@ -3439,7 +3447,7 @@ def test_django_middleware_can_answer_with_a_bolt_redirect(middleware_class):
 def test_django_middleware_keeps_the_cookies_of_a_bolt_response(wrapper):
     """A cookie on a Bolt response object reaches the client behind Django middleware."""
     api = BoltAPI(
-        middleware=[wrapper(), _answers_with(lambda: HTML("x").set_cookie("sid", "abc", httponly=True))],
+        middleware=[wrapper(), _answers_with(lambda: HTMLResponse("x").set_cookie("sid", "abc", httponly=True))],
     )
 
     @api.get("/page")

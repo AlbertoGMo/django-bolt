@@ -9,9 +9,11 @@ This is in a separate module to avoid circular imports:
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from .responses import StreamingResponse
+from .cookies import Cookie, make_delete_cookie
+from .responses import BoltResponse, StreamingResponse
 from .serialization import (
     _BODY_BYTES,
     _BODY_FILE,
@@ -154,7 +156,7 @@ def _split_content_type_headers(
     return content_type, remaining_headers or None
 
 
-class MiddlewareResponse:
+class MiddlewareResponse(BoltResponse):
     """
     Response wrapper for middleware compatibility.
 
@@ -192,6 +194,28 @@ class MiddlewareResponse:
         self._response_type = response_type  # Preserve for Rust content-type
         self._raw_cookies = raw_cookies or []  # Raw tuples, Rust serializes
         self._body_kind = body_kind
+
+    def set_cookie(
+        self,
+        name: str,
+        value: str = "",
+        max_age: int | None = None,
+        expires: datetime | str | None = None,
+        path: str = "/",
+        domain: str | None = None,
+        secure: bool = False,
+        httponly: bool = False,
+        samesite: Any = "Lax",
+    ) -> MiddlewareResponse:
+        """Store a cookie as a raw tuple for Rust to serialize."""
+        cookie = Cookie(name, value, max_age, expires, path, domain, secure, httponly, samesite)
+        self._raw_cookies.append(cookie.to_raw_tuple())
+        return self
+
+    def delete_cookie(self, name: str, path: str = "/", domain: str | None = None) -> MiddlewareResponse:
+        """Store an expired cookie as a raw tuple for Rust to serialize."""
+        self._raw_cookies.append(make_delete_cookie(name, path, domain).to_raw_tuple())
+        return self
 
     @classmethod
     def from_tuple(cls, response: Any) -> MiddlewareResponse:

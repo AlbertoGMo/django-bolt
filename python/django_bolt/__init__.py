@@ -47,6 +47,7 @@ Middleware:
 
 # Status codes module
 from . import status_codes as status
+from ._response_migration import _make_module_getattr
 from .api import BoltAPI
 
 # Auth module
@@ -129,8 +130,14 @@ from .params import Depends
 # Type-safe Request object
 from .request import Request
 from .responses import (
-    JSON,
+    BoltResponse,
+    BufferedFileResponse,
     EventSourceResponse,
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
     Response,
     ServerSentEvent,
     StreamingResponse,
@@ -179,8 +186,14 @@ __all__ = [
     # Core
     "BoltAPI",
     "Request",
+    "BoltResponse",
     "Response",
-    "JSON",
+    "JSONResponse",
+    "PlainTextResponse",
+    "HTMLResponse",
+    "RedirectResponse",
+    "BufferedFileResponse",
+    "FileResponse",
     "StreamingResponse",
     "EventSourceResponse",
     "ServerSentEvent",
@@ -275,3 +288,6 @@ __all__ = [
     "WebSocketException",
     "CloseCode",
 ]
+
+
+__getattr__ = _make_module_getattr(__name__)

@@ -28,7 +28,7 @@ from django.contrib.auth import get_user_model
 
 from django_bolt import BoltAPI, Requires
 from django_bolt.auth import IsAuthenticated, JWTAuthentication
-from django_bolt.responses import Redirect
+from django_bolt.responses import RedirectResponse
 from django_bolt.testing import TestClient
 
 ISSUER = "http://localhost:8000"
@@ -635,7 +635,7 @@ def test_subclass_overrides_code_redirect_response():
 
         def code_redirect_response(self, redirect_url):
             # 303: distinguishable from both the default 302 and the interstitial.
-            return Redirect(redirect_url, status_code=303)
+            return RedirectResponse(redirect_url, status_code=303)
 
     api = _mount_subclass(SeeOtherAuth)
     with TestClient(api) as client:

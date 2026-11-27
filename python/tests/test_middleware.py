@@ -36,7 +36,7 @@ from django_bolt.middleware import (
 )
 from django_bolt.middleware.middleware import FunctionMiddlewareSpec, normalize_middleware_specs
 from django_bolt.params import Cookie, Header
-from django_bolt.responses import HTML, JSON, PlainText
+from django_bolt.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from django_bolt.testing import TestClient
 
 
@@ -997,11 +997,11 @@ def test_python_middleware_reads_the_content_type_of_a_built_in_response(path, c
 
     @api.get("/html")
     async def html():
-        return HTML("<p>x</p>")
+        return HTMLResponse("<p>x</p>")
 
     @api.get("/plain")
     def plain():
-        return PlainText("x")
+        return PlainTextResponse("x")
 
     @api.get("/bytes")
     async def raw_bytes() -> bytes:
@@ -1017,11 +1017,11 @@ def test_python_middleware_reads_the_content_type_of_a_built_in_response(path, c
 
     @api.get("/json-with-header")
     async def json_with_header():
-        return JSON({"a": 1}, headers={"x-extra": "1"})
+        return JSONResponse({"a": 1}, headers={"x-extra": "1"})
 
     @api.get("/plain-with-cookie")
     async def plain_with_cookie():
-        return PlainText("x").set_cookie("flavor", "oat")
+        return PlainTextResponse("x").set_cookie("flavor", "oat")
 
     @api.get("/empty", status_code=204)
     async def empty():
@@ -1054,7 +1054,7 @@ def test_python_middleware_headers_ignore_the_letter_case_of_a_name():
 
     @api.get("/html")
     async def html():
-        return HTML("<p>x</p>")
+        return HTMLResponse("<p>x</p>")
 
     with TestClient(api) as client:
         response = client.get("/html")
@@ -1087,7 +1087,7 @@ def test_python_middleware_removes_the_content_type(how, django_middleware):
 
     @api.get("/html")
     async def html():
-        return HTML("<p>x</p>")
+        return HTMLResponse("<p>x</p>")
 
     with TestClient(api) as client:
         response = client.get("/html", params={"how": how})
@@ -1103,7 +1103,7 @@ def test_python_middleware_replaces_the_content_type_in_any_letter_case():
 
     @api.get("/html")
     async def html():
-        return HTML("<p>x</p>")
+        return HTMLResponse("<p>x</p>")
 
     with TestClient(api) as client:
         response = client.get("/html")
