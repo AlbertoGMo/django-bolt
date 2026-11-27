@@ -28,6 +28,7 @@ from ..responses import (
 from ..serializers.fields import _FieldMarker
 from ..typing import is_msgspec_struct, is_optional, resolve_type_alias, unwrap_optional
 from ..views import _layer
+from .diagnostics import OpenAPISchemaError, find_unsupported_value, handler_label
 from .spec import (
     Example,
     OpenAPI,
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
     from ..api import BoltAPI
     from .config import OpenAPIConfig
 
-__all__ = ("ComponentNameCollisionError", "OpenAPIStrictError", "SchemaGenerator")
+__all__ = ("ComponentNameCollisionError", "OpenAPISchemaError", "OpenAPIStrictError", "SchemaGenerator")
 
 
 class OpenAPIStrictError(ValueError):
@@ -684,7 +685,7 @@ class SchemaGenerator:
         summary, description = self._summary_and_description(handler, summary, description)
 
         # Extract parameters
-        parameters = self._extract_parameters(meta, path)
+        parameters = self._extract_parameters(meta, path, handler=handler)
 
         # Extract request body
         request_body = self._extract_request_body(meta)
@@ -760,7 +761,7 @@ class SchemaGenerator:
 
         # Extract parameters (path params, query params, headers, cookies)
         # Skip body/form/file parameters as WebSocket doesn't use request body
-        parameters = self._extract_parameters(meta, path)
+        parameters = self._extract_parameters(meta, path, handler=handler)
 
         # Add required WebSocket upgrade headers as parameters
         upgrade_headers = [
@@ -838,12 +839,13 @@ class SchemaGenerator:
         """
         return [*meta.get("fields", []), *meta.get("dependency_fields", ())]
 
-    def _extract_parameters(self, meta: dict[str, Any], path: str) -> list[Parameter]:
+    def _extract_parameters(self, meta: dict[str, Any], path: str, *, handler: Any) -> list[Parameter]:
         """Extract OpenAPI parameters from handler metadata.
 
         Args:
             meta: Handler metadata.
             path: Route path.
+            handler: Route handler function.
 
         Returns:
             List of Parameter objects.
@@ -907,6 +909,18 @@ class SchemaGenerator:
             if param_in != "query" and isinstance(schema, Schema) and schema.type == "array":
                 schema = replace(schema, min_items=1, max_items=1)
             if default not in (inspect.Parameter.empty, None):
+                unsupported = find_unsupported_value(default)
+                if unsupported is not None:
+                    default_path, bad_value = unsupported
+                    attribute = "schema.default" if default_path == "$" else f"schema.default{default_path[1:]}"
+                    method = meta.get("http_method", "UNKNOWN")
+                    raise OpenAPISchemaError(
+                        f"OpenAPI generation failed for handler {handler_label(handler)}: "
+                        f"{method} {path} parameter {alias!r} "
+                        f"(source={source}, attribute={attribute}) "
+                        f"has a value that JSON cannot encode: "
+                        f"{type(bad_value).__name__} {bad_value!r}."
+                    )
                 schema = replace(schema, default=default)
 
             marker = field.param

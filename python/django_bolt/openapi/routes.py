@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from django_bolt.openapi.diagnostics import assert_json_safe
 from django_bolt.openapi.plugins import JsonRenderPlugin, YamlRenderPlugin
 from django_bolt.openapi.schema_generator import SchemaGenerator
 from django_bolt.responses import HTML, JSON, PlainText
@@ -125,7 +126,9 @@ class OpenAPIRouteRegistrar:
         if self.api._openapi_schema is None:
             generator = SchemaGenerator(self.api, self.api._openapi_config)
             openapi = generator.generate()
-            self.api._openapi_schema = openapi.to_schema()
+            schema = openapi.to_schema()
+            assert_json_safe(schema)
+            self.api._openapi_schema = schema
 
         return self.api._openapi_schema
 

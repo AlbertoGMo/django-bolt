@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 from .. import _json
+from .diagnostics import find_unsupported_value, unsupported_json_error
 
 if TYPE_CHECKING:
     pass
@@ -64,7 +65,14 @@ class OpenAPIRenderPlugin(ABC):
         Returns:
             The rendered JSON as string.
         """
-        return _json.encode(openapi_schema).decode("utf-8")
+        try:
+            return _json.encode(openapi_schema).decode("utf-8")
+        except TypeError as exc:
+            bad = find_unsupported_value(openapi_schema)
+            if bad is None:
+                raise
+            path, bad_value = bad
+            raise unsupported_json_error(path, bad_value) from exc
 
     @abstractmethod
     def render(self, openapi_schema: dict[str, Any], schema_url: str) -> str | dict[str, Any]:
