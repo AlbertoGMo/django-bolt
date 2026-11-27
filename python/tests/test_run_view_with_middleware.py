@@ -11,7 +11,7 @@ from django.http import HttpResponse
 
 from django_bolt import BoltAPI
 from django_bolt.middleware import DjangoMiddlewareStack
-from django_bolt.responses import HTML, JSON, Response, StreamingResponse
+from django_bolt.responses import HTML, JSON, Redirect, Response, StreamingResponse
 from django_bolt.shortcuts import render_template_with_middleware, run_view_with_middleware
 from django_bolt.testing import TestClient
 
@@ -26,6 +26,16 @@ class ProofCallMiddleware:
         response = self.get_response(request)
         response["X-Proof"] = "ran"
         return response
+
+
+class RedirectResponseMiddleware:
+    """A hook middleware that replaces a view response with a Bolt redirect."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def process_response(self, request, response):
+        return Redirect("/fixed/page", status_code=302, headers={"X-Own": "1"})
 
 
 def test_callable_view_with_kwargs_no_middleware():
@@ -103,6 +113,25 @@ def test_middleware_true_reuses_api_stack():
 
     assert response.status_code == 200
     assert response.headers.get("x-proof") == "ran"
+
+
+def test_middleware_can_replace_a_view_response_with_a_bolt_redirect():
+    api = BoltAPI(middleware=[DjangoMiddlewareStack([RedirectResponseMiddleware])])
+
+    async def my_view(django_request):
+        return HTML("ok")
+
+    @api.get("/x")
+    async def x(request):
+        return await run_view_with_middleware(request, view=my_view, middleware=True)
+
+    with TestClient(api) as client:
+        response = client.get("/x", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers.get("location") == "/fixed/page"
+    assert response.headers.get("x-own") == "1"
+    assert response.content == b""
 
 
 def test_render_template_with_middleware_reuses_shortcuts_render(settings):

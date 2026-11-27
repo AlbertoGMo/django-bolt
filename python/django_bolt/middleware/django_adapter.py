@@ -95,6 +95,7 @@ _PRESERVED_BODY_ATTR = "_bolt_preserved_body"
 _PRESERVED_BODY_KIND_ATTR = "_bolt_preserved_body_kind"
 _PRESERVED_BODY_KINDS = frozenset((_BODY_FILE, _BODY_STREAM))
 _REBUILT_BODY_HEADER_NAMES = frozenset(("content-length", "transfer-encoding"))
+_MIDDLEWARE_RESPONSE_TYPES = (MiddlewareResponse, *_BOLT_RESPONSE_TYPES)
 # Attributes that HttpRequest.__init__ sets, and those that Bolt copies by name.
 # All other public attributes come from middleware and go to request.state.
 # This is a literal set: HttpRequest() needs configured settings, and
@@ -428,7 +429,7 @@ class DjangoMiddleware:
             else:
                 # Sync middleware without async support - run in thread pool
                 django_response = await sync_to_async(self._middleware_instance, thread_sensitive=True)(django_request)
-            return _to_bolt_response(django_response)
+            return _to_bolt_response(_as_django_response(django_response))
         finally:
             if token is not None:
                 _request_context.reset(token)
@@ -771,7 +772,7 @@ class DjangoMiddlewareStack:
             if hook is not None:
                 response = hook(django_request)
                 if response is not None:
-                    return response, entered
+                    return _as_django_response(response), entered
 
         _sync_request_attributes(django_request, request)
         view_func = _view_callback(request)
@@ -782,7 +783,7 @@ class DjangoMiddlewareStack:
                 ran_view_hook = True
                 response = hook(django_request, view_func, _EMPTY_TUPLE, _EMPTY_DICT)
                 if response is not None:
-                    return response, entered
+                    return _as_django_response(response), entered
         if ran_view_hook:
             # process_view can set request attributes for the handler.
             _sync_request_attributes(django_request, request)
@@ -794,7 +795,7 @@ class DjangoMiddlewareStack:
         for index in range(entered - 1, -1, -1):
             hook = entries[index]["raw_process_response"]
             if hook is not None:
-                django_response = hook(django_request, django_response)
+                django_response = _as_django_response(hook(django_request, django_response))
         return django_response
 
     def _build_call_only_chain(self, call_only_classes: list, get_response: Callable | None = None) -> Callable:
@@ -816,7 +817,12 @@ class DjangoMiddlewareStack:
 
         chain = innermost_sync_handler
         for middleware_class in reversed(call_only_classes):
-            chain = middleware_class(chain)
+            instance = middleware_class(chain)
+
+            def call_layer(django_request, *, _instance=instance):
+                return _as_django_response(_instance(django_request))
+
+            chain = call_layer
 
         return chain
 
@@ -847,7 +853,7 @@ class DjangoMiddlewareStack:
                     _EMPTY_DICT,
                 )
                 if response is not None:
-                    return response
+                    return _as_django_response(response)
             if ran_view_hook:
                 # process_view can set request attributes for the handler.
                 _sync_request_attributes(django_request, bolt_request)
@@ -869,10 +875,12 @@ class DjangoMiddlewareStack:
                     try:
                         response = None
                         if _entry["process_request"] is not None:
-                            response = await self._invoke_hook(
-                                _entry["raw_process_request"],
-                                _entry["process_request"],
-                                django_request,
+                            response = _as_django_response(
+                                await self._invoke_hook(
+                                    _entry["raw_process_request"],
+                                    _entry["process_request"],
+                                    django_request,
+                                )
                             )
                         if response is None:
                             response = await _next(django_request)
@@ -880,11 +888,13 @@ class DjangoMiddlewareStack:
                         entered_hook_entries.pop()
 
                     if _entry["process_response"] is not None:
-                        response = await self._invoke_hook(
-                            _entry["raw_process_response"],
-                            _entry["process_response"],
-                            django_request,
-                            response,
+                        response = _as_django_response(
+                            await self._invoke_hook(
+                                _entry["raw_process_response"],
+                                _entry["process_response"],
+                                django_request,
+                                response,
+                            )
                         )
                     return response
 
@@ -900,7 +910,7 @@ class DjangoMiddlewareStack:
                 instance = middleware_class(next_layer)
 
                 async def call_layer(django_request, *, _instance=instance):
-                    return await _instance(django_request)
+                    return _as_django_response(await _instance(django_request))
 
                 chain = call_layer
                 continue
@@ -914,15 +924,15 @@ class DjangoMiddlewareStack:
             if iscoroutinefunction(instance):
 
                 async def call_layer(django_request, *, _instance=instance):
-                    return await _instance(django_request)
+                    return _as_django_response(await _instance(django_request))
 
             else:
                 call_layer_async = sync_to_async(instance, thread_sensitive=True)
 
                 async def call_layer(django_request, *, _call_layer=call_layer_async):
                     if in_lane_mode():
-                        return _call_layer.func(django_request)
-                    return await _call_layer(django_request)
+                        return _as_django_response(_call_layer.func(django_request))
+                    return _as_django_response(await _call_layer(django_request))
 
             chain = call_layer
 
@@ -976,7 +986,7 @@ class DjangoMiddlewareStack:
                 django_response = await bound.compatibility_chain(django_request)
             finally:
                 _request_context.reset(token)
-            return _to_bolt_response(django_response)
+            return _to_bolt_response(_as_django_response(django_response))
 
         # Hook-only path. A phase with a third-party hook uses one thread hop,
         # because that hook can block. All other phases run direct.
@@ -992,7 +1002,7 @@ class DjangoMiddlewareStack:
                 django_response = self._run_response_phase(django_request, django_response, entered)
             else:
                 django_response = await bound.response_phase_async(django_request, django_response, entered)
-            return _to_bolt_response(django_response)
+            return _to_bolt_response(_as_django_response(django_response))
 
         # __call__-only path (no hook middleware).
         if bound.call_middleware_chain_async is not None:
@@ -1008,7 +1018,7 @@ class DjangoMiddlewareStack:
                     django_response = await bound.call_middleware_chain_async(django_request)
             finally:
                 _request_context.reset(token)
-            return _to_bolt_response(django_response)
+            return _to_bolt_response(_as_django_response(django_response))
 
         # No middleware classes configured in the stack.
         return await get_response(request)
@@ -1327,6 +1337,20 @@ def _to_django_response(response: Response) -> HttpResponse:
 
     _store_preserved_body(django_response, preserved_body)
     return django_response
+
+
+def _as_django_response(response: Any) -> Any:
+    """Return a Django response when middleware answers with a Bolt response.
+
+    Django middleware hooks and ``__call__`` middleware may return a Bolt
+    response, for example a ``Redirect``. Convert it before the next middleware
+    sees it, so headers and cookies stay editable as in a normal Django stack.
+    """
+    if isinstance(response, HttpResponse):
+        return response
+    if isinstance(response, _MIDDLEWARE_RESPONSE_TYPES):
+        return _to_django_response(response)
+    return response
 
 
 def _to_bolt_response(django_response: HttpResponse) -> MiddlewareResponse:

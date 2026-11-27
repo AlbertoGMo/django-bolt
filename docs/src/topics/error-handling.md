@@ -470,7 +470,7 @@ The helper does not clone or rebind the API stack. It builds a short chain for t
 
 The middleware runs a second time for an error that Python raised, because the route already ran it. Session, authentication and messages are safe to run again. A middleware with a side effect, such as an audit log or a request counter, sees the error request twice. Pass a shorter list, or `middleware=False`, to leave such middleware out. A 404 for an unknown route has not run the middleware before, so it needs this pass.
 
-If the middleware returns its own response, that response wins, as in Django. For example, `CsrfViewMiddleware` can answer a `POST` with a 403, and `CommonMiddleware` can redirect with a 301. The formatter may therefore return a 3xx status. When the template or the middleware raises an error, Bolt logs it and sends the default error response.
+If the middleware returns its own response, that response wins, as in Django. For example, `CsrfViewMiddleware` can answer a `POST` with a 403, and `CommonMiddleware` can redirect with a 301. The formatter may therefore return a 3xx status. Middleware can also return a Bolt response, such as `Redirect`. For compatibility, Bolt converts it to a Django response before the next middleware in the chain runs. This keeps the chain intact. `run_view_with_middleware()` still returns a plain `Response`. It does not support file or stream bodies. When the template or the middleware raises an error, Bolt logs it and sends the default error response.
 
 An error page needs middleware for `user`, `messages`, `session` and `{% csrf_token %}`. Without middleware, Django's `auth` and `messages` context processors can raise, because their middleware did not set the request attributes.
 

@@ -373,6 +373,30 @@ api = BoltAPI(django_middleware={
 
 `render_template_with_middleware()` is a thin template helper: it renders a Django template with `shortcuts.render`, with the middleware-modified `HttpRequest`, through `run_view_with_middleware`.
 
+### Responses from Django middleware
+
+Django middleware can return a Bolt response from `process_request()`, `process_view()`, `process_response()`, or `__call__()`.
+
+```python
+from django_bolt.responses import Redirect
+
+
+class LegacyUrlMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def process_request(self, request):
+        if request.path == "/old":
+            return Redirect("/new", status_code=301)
+        return None
+```
+
+Bolt accepts `Redirect`, `HTML`, `PlainText`, `JSON`, `Response`, `File`, `FileResponse`, `StreamingResponse`, and `MiddlewareResponse`. A Django `HttpResponse` passes through unchanged.
+
+For compatibility, Bolt converts the Bolt response to a Django `HttpResponse` before the next middleware runs. This keeps the middleware chain intact, so the next middleware in the chain can read or change headers and cookies. This lets you write custom middleware that returns native Bolt responses inside a standard Django middleware stack. The status, headers, cookies, content type, and body stay. File and stream bodies keep their transport metadata.
+
+This behavior also applies when middleware replaces an error page through `run_view_with_middleware()`. That helper still returns a plain `Response`. It does not support file or stream bodies. See [Run any view through Django middleware](error-handling.md#run-any-view-through-django-middleware-run_view_with_middleware).
+
 ### Using DjangoMiddleware wrapper
 
 For wrapping individual middleware classes directly:
