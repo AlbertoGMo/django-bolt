@@ -745,6 +745,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -761,6 +762,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -779,6 +781,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -795,6 +798,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -813,6 +817,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -829,6 +834,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -847,6 +853,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -863,6 +870,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -881,6 +889,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -897,6 +906,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -915,6 +925,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -931,6 +942,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -949,6 +961,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -965,6 +978,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -983,6 +997,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -999,6 +1014,7 @@ class BoltAPI:
             name=name,
             response_model=response_model,
             responses=responses,
+            error_body=error_body,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -1168,6 +1184,7 @@ class BoltAPI:
         auth: list[Any] | None = None,
         status_code: int | None = None,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         validate_response: bool | None = None,
         tags: list[str] | None = None,
         include_in_schema: bool | None = None,
@@ -1193,6 +1210,7 @@ class BoltAPI:
             guards: Optional per-route guard overrides (merged with class-level guards)
             auth: Optional per-route auth overrides (merged with class-level auth)
             status_code: Optional per-route status code override
+            error_body: Error body selected for generated framework errors
             tags: Optional per-route tags override
 
         Returns:
@@ -1212,6 +1230,7 @@ class BoltAPI:
                 auth=auth,
                 status_code=status_code,
                 responses=responses,
+                error_body=error_body,
                 tags=tags,
                 include_in_schema=include_in_schema,
                 validate_response=validate_response,
@@ -1245,6 +1264,7 @@ class BoltAPI:
         auth: list[Any] | None = None,
         status_code: int | None = None,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         validate_response: bool | None = None,
         lookup_field: str = "pk",
         tags: list[str] | None = None,
@@ -1289,6 +1309,7 @@ class BoltAPI:
             guards: Optional guards to apply to all routes
             auth: Optional auth backends to apply to all routes
             status_code: Optional default status code (overrides action-specific defaults)
+            error_body: Error body selected for generated framework errors
             lookup_field: Field name for object lookup (default: "pk")
             tags: Optional tags to apply to all routes
 
@@ -1305,6 +1326,7 @@ class BoltAPI:
                 auth=auth,
                 status_code=status_code,
                 responses=responses,
+                error_body=error_body,
                 lookup_field=lookup_field,
                 tags=tags,
                 include_in_schema=include_in_schema,
@@ -1359,6 +1381,7 @@ class BoltAPI:
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
         responses: Mapping[Any, Any] | None = None,
+        error_body: str | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -1570,6 +1593,7 @@ class BoltAPI:
             meta["validate_response"] = route_validate_response
             meta["response_class"] = response_class
             meta["openapi_responses"] = normalize_responses(responses)
+            meta["error_body"] = error_body
             meta["include_in_schema"] = include_in_schema
             # Pre-compute stream annotation analysis (registration time only)
             meta["_stream_info"] = _extract_stream_item_type(meta["response_type"])

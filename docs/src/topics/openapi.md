@@ -52,6 +52,7 @@ OpenAPIConfig(
     auth=None,                   # Auth backends for the docs routes
     guards=None,                 # Guards for the docs routes
     strict=False,                # Fail generation on untypeable shapes (see below)
+    include_error_responses=True,  # Document framework errors from route metadata
 )
 ```
 
@@ -66,11 +67,13 @@ the problems:
   annotation, `response_model`, or `responses`.
 - A component name uses the long form `module.qualname`. This occurs when two
   types have the same short name.
-- The `error_formatter` of the API has no `error_schema`, and a route has a 422
-  response. See [OpenAPI schema](error-handling.md#openapi-schema).
+- The `error_formatter` of the API has no usable `error_schema`, and a route
+  documents a framework error. A named body that the route does not declare is
+  also a problem. See [OpenAPI schema](error-handling.md#openapi-schema).
 
-Routes with `include_in_schema=False` are not problems. Routes with a non-JSON
-`response_class` are not problems. Run strict mode in CI to keep the generated
+Routes with `include_in_schema=False` are not problems. A non-JSON
+`response_class` does not make a typed success response a problem. Framework
+error diagnostics still apply. Run strict mode in CI to keep the generated
 clients correct.
 
 ## Documenting endpoints
@@ -252,14 +255,27 @@ async def create_user():
     return {"id": 1}
 ```
 
-### Error responses
+### Framework error responses
 
-The schema shows a 422 response for each route with a request body. Set
-`OpenAPIConfig(include_error_responses=False)` to remove these responses. With
-`BoltAPI(error_formatter=...)`, the 422 shows the body of the formatter. A route
-that declares its own 422 in `response_model` keeps it. The 422 also shows the
-validation body when the API has no formatter, or a formatter with
-`error_schema`. See [OpenAPI schema](error-handling.md#openapi-schema).
+The schema documents framework errors from route metadata:
+
+| Route metadata | Status |
+|----------------|--------|
+| A body, form or file parameter | 422 |
+| `IsAuthenticated()` | 401 |
+| `Requires(...)` | 401 and 403 |
+| `@rate_limit` | 429 |
+
+`OpenAPIConfig(include_error_responses=False)` removes these entries.
+Handler-declared entries stay. Use `error_body=` when the `error_formatter` has
+several named bodies. `error_schema` accepts a plain schema type, `ResponseSpec`,
+or a mapping of named bodies. See [OpenAPI schema](error-handling.md#openapi-schema)
+for the bodies and the strict diagnostics.
+
+When the handler uses `responses=` for one of these statuses, Bolt keeps the
+handler's description and any handler schema. When `error_schema` declares a
+body, Bolt also shows that body. If both bodies use the same media type, Bolt
+joins the schemas with `anyOf`.
 
 ## Customizing documentation UIs
 

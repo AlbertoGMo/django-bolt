@@ -52,9 +52,17 @@ class OpenAPIStrictError(ValueError):
     routes whose success response is an opaque ``{"type": "object"}`` (no return
     annotation / ``response_model``) and components that needed the
     ``module.qualname`` fallback because two types share a short name. An
-    ``error_formatter`` without ``error_schema`` is an offender when a route
-    has a 422 response.
+    ``error_formatter`` without a usable ``error_schema`` is an offender when a
+    route documents a framework error response.
     """
+
+
+_FRAMEWORK_ERROR_DESCRIPTIONS = {
+    "401": "Unauthorized - Authentication required",
+    "403": "Forbidden - Permission denied",
+    "422": "Validation Error - Request data failed validation",
+    "429": "Too Many Requests - Rate limit exceeded",
+}
 
 
 def _wire_body_schema(body_type: Any) -> Schema | None:
@@ -288,7 +296,7 @@ class SchemaGenerator:
         # strict mode bookkeeping (see OpenAPIStrictError)
         self._opaque_operations: list[str] = []
         self._qualified_components: list[str] = []
-        self._untyped_errors = False
+        self._error_problems: set[str] = set()
 
     @staticmethod
     def _schema_kwargs(**kwargs: Any) -> dict[str, Any]:
@@ -624,7 +632,7 @@ class SchemaGenerator:
         # Collect and merge tags
         openapi.tags = self._collect_tags(collected_tags)
 
-        if self.config.strict and (self._opaque_operations or self._qualified_components or self._untyped_errors):
+        if self.config.strict and (self._opaque_operations or self._qualified_components or self._error_problems):
             problems = []
             if self._opaque_operations:
                 problems.append(
@@ -636,13 +644,7 @@ class SchemaGenerator:
                     "component names that fell back to module.qualname because two types share a "
                     "short name (rename one): " + ", ".join(self._qualified_components)
                 )
-            if self._untyped_errors:
-                formatter = self.api._error_formatter
-                name = getattr(formatter, "__name__", type(formatter).__name__)
-                problems.append(
-                    f"the error_formatter {name} has no error_schema, so the 422 responses have no body "
-                    "schema (decorate the formatter with error_schema)"
-                )
+            problems.extend(sorted(self._error_problems))
             raise OpenAPIStrictError("OpenAPI strict mode: " + "; ".join(problems))
 
         return openapi
@@ -1150,27 +1152,78 @@ class SchemaGenerator:
         for status, spec in declared_responses.items():
             responses[status] = self._declared_response(status, spec)
 
-        # Add common error responses if enabled in config
+        # Add framework error responses if enabled in config.
         if self.config.include_error_responses:
-            # Check if request body is present (for 422 validation errors)
-            has_request_body = meta.get("body_struct_param") or any(
-                f.source in ("body", "form", "file") for f in self._route_fields(meta)
-            )
-
-            if has_request_body:
-                # 422 Unprocessable Entity - validation errors
-                content = self._validation_error_content()
-                declared = responses.get("422")
+            for status in self._framework_error_statuses(meta, handler_id):
+                content = self._framework_error_content(status, meta)
+                declared = responses.get(status)
                 if declared is None:
-                    responses["422"] = OpenAPIResponse(
-                        description="Validation Error - Request data failed validation",
+                    responses[status] = OpenAPIResponse(
+                        description=_FRAMEWORK_ERROR_DESCRIPTIONS[status],
                         content=content,
                     )
                 else:
-                    # The route also sends its own 422, for example HTTPException(422, body=...).
-                    responses["422"] = replace(declared, content=self._merge_content(declared.content, content))
+                    # The route also sends this status, so it keeps its description.
+                    responses[status] = replace(declared, content=self._merge_content(declared.content, content))
 
         return responses
+
+    def _route_has_request_body(self, meta: dict[str, Any]) -> bool:
+        """Return True when the route can reject request data."""
+        return bool(
+            meta.get("body_struct_param")
+            or any(field.source in ("body", "form", "file") for field in self._route_fields(meta))
+        )
+
+    def _framework_error_statuses(self, meta: dict[str, Any], handler_id: int) -> tuple[str, ...]:
+        """Return the framework error statuses that this route can send."""
+        statuses: set[str] = set()
+        if self._route_has_request_body(meta):
+            statuses.add("422")
+
+        middleware_meta = self.api._handler_middleware.get(handler_id, {})
+        if any(spec.get("type") == "rate_limit" for spec in middleware_meta.get("middleware", ())):
+            statuses.add("429")
+        for guard in middleware_meta.get("guards", ()):
+            guard_type = guard.get("type")
+            if guard_type == "is_authenticated":
+                statuses.add("401")
+            elif guard_type == "requires":
+                statuses.update(("401", "403"))
+        return tuple(sorted(statuses))
+
+    def _framework_error_content(self, status: str, meta: dict[str, Any]) -> dict[str, OpenAPIMediaType] | None:
+        """Return the body that the API sends for one framework error status."""
+        formatter = self.api._error_formatter
+        if formatter is None:
+            return self._default_framework_error_content(status)
+
+        declared = getattr(formatter, "__bolt_error_schema__", None)
+        if declared is None:
+            self._record_error_problem(
+                f"the error_formatter {self._formatter_name(formatter)} has no error_schema, "
+                "so framework error responses have no body schema "
+                "(decorate the formatter with error_schema)"
+            )
+            return None
+
+        bodies = getattr(declared, "bodies", None)
+        if not bodies:
+            return self._error_body_content(declared)
+
+        selected = meta.get("error_body") or "json"
+        body = bodies.get(selected)
+        if body is not None:
+            return self._error_body_content(body)
+
+        self._record_error_problem(
+            f"the error_formatter {self._formatter_name(formatter)} has no error body {selected!r} "
+            "(declare it with error_schema or set error_body)"
+        )
+        content: dict[str, OpenAPIMediaType] = {}
+        for candidate in bodies.values():
+            content = self._merge_content(content, self._error_body_content(candidate)) or {}
+        return content
 
     @staticmethod
     def _merge_content(
@@ -1191,32 +1244,57 @@ class SchemaGenerator:
                 merged[media_type] = replace(existing, schema=Schema(any_of=[existing.schema, media.schema]))
         return merged or None
 
-    def _validation_error_content(self) -> dict[str, OpenAPIMediaType] | None:
-        """The content of a 422 response, as the error formatter of the API sends it.
+    def _error_body_content(self, declaration: Any) -> dict[str, OpenAPIMediaType]:
+        """Return the media type and schema of one declared error body."""
+        schema = self._type_to_schema(getattr(declaration, "schema", declaration), register_component=True)
+        media_type = getattr(declaration, "media_type", "application/json")
+        return {media_type: OpenAPIMediaType(schema=schema)}
 
-        Without a formatter, the body is the default ``{"detail": [...]}``. A
-        formatter can declare its body with ``error_schema``. For a formatter
-        with no declaration, the result is None. Bolt cannot know the media type
-        or the shape of its body. A generated client parses the body that a
-        schema shows, so a guess can break the client.
-        """
-        formatter = self.api._error_formatter
-        if formatter is None:
-            return {"application/json": OpenAPIMediaType(schema=self._get_validation_error_schema())}
-        declared = getattr(formatter, "__bolt_error_schema__", None)
-        if declared is None:
-            self._untyped_errors = True
-            return None
-        schema = self._type_to_schema(declared.schema, register_component=True)
-        return {declared.media_type: OpenAPIMediaType(schema=schema)}
+    def _default_framework_error_content(self, status: str) -> dict[str, OpenAPIMediaType]:
+        """Return the body of a framework error without a formatter."""
+        if status == "422":
+            schema = self._get_validation_error_schema()
+        elif status == "429":
+            schema = self._rate_limit_error_schema()
+        else:
+            schema = self._detail_error_schema()
+        return {"application/json": OpenAPIMediaType(schema=schema)}
+
+    @staticmethod
+    def _detail_error_schema() -> Schema:
+        """Return the body schema with one ``detail`` string."""
+        return Schema(
+            type="object",
+            properties={"detail": Schema(type="string")},
+            required=["detail"],
+        )
+
+    @staticmethod
+    def _rate_limit_error_schema() -> Schema:
+        """Return the body schema of a rate limit error."""
+        return Schema(
+            type="object",
+            properties={
+                "detail": Schema(type="string"),
+                "retry_after": Schema(type="integer"),
+            },
+            required=["detail", "retry_after"],
+        )
+
+    def _record_error_problem(self, message: str) -> None:
+        """Record one strict-mode diagnostic for a formatter."""
+        self._error_problems.add(message)
+
+    @staticmethod
+    def _formatter_name(formatter: Any) -> str:
+        """Return the name to use for a formatter diagnostic."""
+        return getattr(formatter, "__name__", type(formatter).__name__)
 
     def _get_validation_error_schema(self) -> Schema:
-        """Get schema for 422 validation error responses.
+        """Return the default schema for request-data validation errors.
 
-        FastAPI-compatible format: {"detail": [array of validation errors]}
-
-        Returns:
-            Schema for validation errors matching FastAPI format.
+        The body has a ``detail`` array. Each item names the error type, its
+        location, its message and its input value.
         """
         return Schema(
             type="object",

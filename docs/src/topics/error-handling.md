@@ -563,14 +563,29 @@ response = await render_template_with_middleware(
 
 ### OpenAPI schema
 
-The OpenAPI schema shows a 422 response for each route with a request body. The body of this 422 follows the formatter of the API:
+The OpenAPI schema documents framework errors from route metadata. It does not read return annotations or `responses=` for these statuses.
+
+| Route metadata | Status |
+|----------------|--------|
+| A body, form or file parameter | 422 |
+| `IsAuthenticated()` | 401 |
+| `Requires(...)` | 401 and 403 |
+| `@rate_limit` | 429 |
+
+`AllowAny()` adds no status. An auth backend alone adds no status. Bolt does not add 400, 404 or 500. Declare those with `responses=` when the handler sends them.
+
+The body follows the `error_formatter` of the API:
 
 | Formatter | Media type | Schema |
 |-----------|------------|--------|
-| None | `application/json` | `{"detail": [...]}` |
-| `problem_details` | `application/problem+json` | The `ProblemDetails` component, with `errors` |
+| None | `application/json` | Default body for the status |
+| `problem_details` | `application/problem+json` | The `ProblemDetails` component |
 | A formatter with `error_schema` | The declared media type | The declared type |
 | A formatter without `error_schema` | None | None |
+
+Without a formatter, 401 and 403 have a `detail` string. A 429 has a `detail` string and a `retry_after` integer. A 422 has the list of field errors.
+
+`error_schema` accepts three forms. A plain type declares a JSON body. `ResponseSpec` declares a body and its media type. A mapping declares named bodies. A route selects a name with `error_body`.
 
 Use `error_schema` to declare the body of your own formatter:
 
@@ -597,11 +612,68 @@ def format_error(error: BoltError, request) -> Response:
 api = BoltAPI(error_formatter=format_error)
 ```
 
-A formatter without `error_schema` gets a 422 with a description and no content. Bolt cannot know the media type or the shape of its body. A wrong media type or shape makes generated clients fail when they parse the error. A response with no content is valid OpenAPI and makes no claim about the body. `OpenAPIConfig(strict=True)` reports a formatter without `error_schema`.
+The declaration applies to each framework error status of the route. A single body needs no `error_body` on the route.
+
+Use `ResponseSpec` when the formatter sends one non-JSON body:
+
+```python
+from django_bolt import HTMLResponse
+from django_bolt.error_handlers import BoltError, error_schema
+from django_bolt.openapi import ResponseSpec
+
+
+@error_schema(ResponseSpec(str, media_type="text/html"))
+def format_error(error: BoltError, request) -> HTMLResponse:
+    return HTMLResponse(error.detail, status_code=error.status)
+```
+
+A formatter can send different bodies for different routes. Declare the bodies by name and select one on each route:
+
+```python
+import msgspec
+
+from django_bolt import BoltAPI, HTMLResponse
+from django_bolt.error_handlers import BoltError, error_schema
+from django_bolt.openapi import ResponseSpec
+from django_bolt.responses import JSONResponse
+
+
+class ApiError(msgspec.Struct):
+    code: str
+    message: str
+
+
+@error_schema({
+    "json": ApiError,
+    "html": ResponseSpec(str, media_type="text/html"),
+})
+def format_error(error: BoltError, request) -> JSONResponse | HTMLResponse:
+    if wants_html(request):
+        return HTMLResponse(error.detail, status_code=error.status)
+    body = {"code": error.kind, "message": error.detail}
+    return JSONResponse(body, status_code=error.status)
+
+
+api = BoltAPI(error_formatter=format_error)
+
+
+@api.get("/api/users/{user_id}", error_body="json")
+async def api_user(user_id: int) -> ApiError:
+    ...
+
+
+@api.get("/pages/{slug}", error_body="html", response_class=HTMLResponse)
+async def page(slug: str) -> HTMLResponse:
+    return HTMLResponse("<p>ok</p>")
+```
+
+`error_body` is documentation only. It does not change the formatter or the response. The default name is `"json"`. A formatter with one body ignores `error_body`. A plain type in a mapping declares a JSON body. `ResponseSpec` sets another media type.
+
+A formatter without `error_schema` gives each framework error a description and no content. Bolt cannot know the media type or the shape of its body. A wrong media type or shape makes generated clients fail when they parse the error. A response with no content is valid OpenAPI and makes no claim about the body. `OpenAPIConfig(strict=True)` reports a formatter without `error_schema`. It also reports a missing or unknown `error_body` name. Each diagnostic is given once during generation.
 
 The formatter does not change the entries of `response_model`. For example, `response_model={409: Conflict}` keeps its `application/json` schema. This agrees with the response, because an `HTTPException` with a typed `body` skips the formatter.
 
-A route with a request body can declare its own 422, for example `response_model={422: Rejected}`. Such a route can send two 422 bodies: its own body and the validation body. The schema shows both, unless the formatter has no `error_schema`. Then the entry shows only the body of the route. When the two bodies have the same media type, the schema joins them with `anyOf`. The entry keeps the description of the route.
+A route can declare its own error status with `responses=`. When the handler uses `responses=` for one of these statuses, Bolt keeps the handler's description and any handler schema. When `error_schema` declares a body, Bolt also shows that body. If both bodies use the same media type, Bolt joins the schemas with `anyOf`. Use `OpenAPIConfig(include_error_responses=False)` to remove framework entries. Handler-declared entries stay.
 
 ## Example: Custom error handling
 

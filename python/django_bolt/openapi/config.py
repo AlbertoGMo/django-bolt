@@ -132,30 +132,30 @@ class OpenAPIConfig:
     """
 
     include_error_responses: bool = field(default=True)
-    """Include 422 validation error responses in OpenAPI schema.
+    """Include framework error responses in the OpenAPI schema.
 
-    When enabled, the schema will automatically document 422 Unprocessable Entity
-    responses for endpoints that accept request bodies (JSON, form data, file uploads).
+    When enabled, the schema documents the errors that route metadata can cause:
 
-    The 422 response includes detailed validation error information with field-level
-    error messages, making it easier for API consumers to understand what went wrong.
+    - 422 for routes with body, form or file parameters
+    - 401 and 403 for guards that can reject a request
+    - 429 for routes with ``@rate_limit``
 
-    With ``BoltAPI(error_formatter=...)``, the 422 shows the body that the
-    formatter declares with ``error_schema``. A formatter with no declaration
-    gives a 422 with no content.
+    Without an ``error_formatter``, each status gets its default body. With a
+    formatter, ``error_schema`` declares the body. A formatter with no
+    declaration gives no body content per status.
 
-    Set to False to only document successful responses.
+    Set to False to document only the responses that handlers declare.
 
     Example:
         ```python
-        # Include 422 validation errors (default)
+        # Include framework errors (default)
         OpenAPIConfig(
             title="My API",
             version="1.0.0",
             include_error_responses=True
         )
 
-        # Only show successful responses
+        # Show only handler-declared responses
         OpenAPIConfig(
             title="My API",
             version="1.0.0",
@@ -171,10 +171,10 @@ class OpenAPIConfig:
     every offender) if any route documents an opaque ``{"type": "object"}`` JSON
     response (no return annotation / ``response_model``) or any component name
     had to fall back to ``module.qualname`` because two types share a short name.
-    An ``error_formatter`` without ``error_schema`` is also an offender when a
-    route has a 422 response.
-    Routes with ``include_in_schema=False`` and non-JSON ``response_class`` routes
-    are not offenders.
+    An ``error_formatter`` without a usable ``error_schema`` is also an offender
+    when a route documents a framework error response.
+    Routes with ``include_in_schema=False`` are not offenders. A non-JSON
+    ``response_class`` does not make a typed success response an offender.
     """
 
     enabled: bool = field(default=True)

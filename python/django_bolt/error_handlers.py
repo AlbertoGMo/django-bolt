@@ -11,7 +11,7 @@ import inspect
 import logging
 import re
 import traceback
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from http import HTTPStatus
 from typing import Any
 
@@ -27,6 +27,7 @@ from .exceptions import (
     ResponseValidationError,
     ValidationException,
 )
+from .openapi.response_spec import ResponseSpec
 from .responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from .serialization import _render_response_body
 
@@ -500,23 +501,57 @@ def is_async_formatter(formatter: ErrorFormatter) -> bool:
     return inspect.iscoroutinefunction(call)
 
 
-class _ErrorSchema(msgspec.Struct, frozen=True):
-    """The error body of a formatter, as the OpenAPI schema shows it."""
+class _ErrorBody(msgspec.Struct, frozen=True):
+    """One error body that a formatter can send."""
 
     schema: Any
     media_type: str
 
 
+class _ErrorSchema(msgspec.Struct, frozen=True):
+    """The error bodies of a formatter, as the OpenAPI schema shows them."""
+
+    schema: Any = None
+    media_type: str = "application/json"
+    bodies: Mapping[str, _ErrorBody] | None = None
+
+
+def _normalize_error_body(body: Any, media_type: str = "application/json") -> _ErrorBody:
+    """Return the internal body declaration for a schema type or a ResponseSpec."""
+    if isinstance(body, ResponseSpec):
+        return _ErrorBody(body.schema, body.media_type)
+    if isinstance(body, _ErrorBody):
+        return body
+    return _ErrorBody(body, media_type)
+
+
 def error_schema[F: Callable[..., Any]](schema: Any, *, media_type: str = "application/json") -> Callable[[F], F]:
     """Declare the error body of a formatter for the OpenAPI schema.
 
-    Use it as a decorator on the formatter. ``schema`` is the type of the body,
-    for example a ``msgspec.Struct``. The generated error responses then show
-    this type and ``media_type``. Without this decorator, they show no body.
+    Use a schema type for one JSON body. ``media_type`` sets another media type.
+    Use ``ResponseSpec`` to set the schema and the media type together. Use a
+    mapping of names to bodies when the formatter sends several bodies. A plain
+    type in the mapping declares a JSON body. Each route selects a name with
+    ``error_body=``. The default name is "json". Without this decorator,
+    generated error responses have no body schema.
     """
 
+    if isinstance(schema, ResponseSpec):
+        declared = _ErrorSchema(schema.schema, schema.media_type)
+    elif isinstance(schema, Mapping):
+        if not schema:
+            raise ValueError("error_schema needs at least one named body")
+        bodies: dict[str, _ErrorBody] = {}
+        for name, body in schema.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"error_schema body names must be non-empty strings, got {name!r}")
+            bodies[name] = _normalize_error_body(body, media_type)
+        declared = _ErrorSchema(bodies=bodies)
+    else:
+        declared = _ErrorSchema(schema, media_type)
+
     def decorate(formatter: F) -> F:
-        formatter.__bolt_error_schema__ = _ErrorSchema(schema, media_type)
+        formatter.__bolt_error_schema__ = declared
         return formatter
 
     return decorate
