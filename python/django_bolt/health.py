@@ -5,7 +5,7 @@ Provides standard health check endpoints for monitoring and load balancers.
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Literal, TypedDict
 
 try:
     from asgiref.sync import sync_to_async
@@ -13,6 +13,26 @@ try:
 except ImportError:
     sync_to_async = None
     connection = None
+
+
+class HealthResponse(TypedDict):
+    """Response body of the liveness endpoint."""
+
+    status: Literal["ok"]
+
+
+class CheckResult(TypedDict):
+    """Result of one readiness check."""
+
+    healthy: bool
+    message: str
+
+
+class ReadyResponse(TypedDict):
+    """Response body of the readiness endpoint."""
+
+    status: Literal["healthy", "unhealthy"]
+    checks: dict[str, CheckResult]
 
 
 class HealthCheck:
@@ -29,7 +49,7 @@ class HealthCheck:
         """
         self._checks.append(check_func)
 
-    async def run_checks(self) -> dict[str, Any]:
+    async def run_checks(self) -> ReadyResponse:
         """Run all configured health checks.
 
         Returns:
@@ -40,7 +60,7 @@ class HealthCheck:
             return_exceptions=True,
         )
 
-        results = {}
+        results: dict[str, CheckResult] = {}
         all_healthy = True
 
         for check, result in zip(self._checks, results_list, strict=True):
@@ -103,7 +123,7 @@ async def check_database() -> tuple[bool, str]:
 # Health endpoint handlers
 
 
-async def health_handler() -> dict[str, str]:
+async def health_handler() -> HealthResponse:
     """Simple liveness check.
 
     Returns:
@@ -112,7 +132,7 @@ async def health_handler() -> dict[str, str]:
     return {"status": "ok"}
 
 
-async def ready_handler() -> dict[str, Any]:
+async def ready_handler() -> ReadyResponse:
     """Readiness check with dependency checks.
 
     Returns:

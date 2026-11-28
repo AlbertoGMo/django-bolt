@@ -23,6 +23,8 @@ This adds two endpoints:
 - `GET /health` - Simple liveness probe
 - `GET /ready` - Readiness probe with service checks
 
+The OpenAPI schema describes these response bodies. The liveness status is `ok`. The readiness status is `healthy` or `unhealthy`. Each check result has `healthy` and `message` fields.
+
 ## Endpoints
 
 ### Liveness probe (/health)
