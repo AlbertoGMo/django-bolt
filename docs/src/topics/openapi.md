@@ -388,6 +388,46 @@ api = BoltAPI(
 )
 ```
 
+### Favicon
+
+Set `OPENAPI_FAVICON` in your Django settings to use your own favicon. Bolt reads the value when it renders a documentation page.
+
+Bolt uses these rules:
+
+- A value that starts with `http://`, `https://`, or `//` is a URL. Bolt uses it unchanged.
+- A value that starts with `/` is a root-relative URL. Bolt uses it unchanged.
+- Any other string is a static file name. Bolt calls `staticfiles_storage.url()` with that name.
+- A missing or empty value uses the django-bolt favicon.
+- A value that is not a string raises `TypeError`.
+
+Examples:
+
+```python
+OPENAPI_FAVICON = "https://example.com/assets/favicon.svg"
+OPENAPI_FAVICON = "//cdn.example.com/favicon.png"
+OPENAPI_FAVICON = "/brand/favicon.ico"
+OPENAPI_FAVICON = "branding/favicon.svg"
+```
+
+Bolt does not add `/static` itself. Django static storage builds the URL for a static file name. With `STATIC_URL = "/assets/"`, the last example gives `/assets/branding/favicon.svg`. With `ManifestStaticFilesStorage`, the URL can contain a hash. Bolt uses the URL that Django returns.
+
+Every HTML documentation UI uses the same favicon. To override one UI, pass a `<link>` tag to its render plugin:
+
+```python
+from django_bolt import BoltAPI
+from django_bolt.openapi import OpenAPIConfig, SwaggerRenderPlugin
+
+api = BoltAPI(
+    openapi_config=OpenAPIConfig(
+        title="My API",
+        version="1.0.0",
+        render_plugins=[
+            SwaggerRenderPlugin(favicon='<link rel="icon" href="/brand/favicon.ico">')
+        ],
+    )
+)
+```
+
 ## Raw OpenAPI JSON/YAML
 
 The raw OpenAPI specification is always available at:
