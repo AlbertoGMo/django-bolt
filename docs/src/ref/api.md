@@ -327,7 +327,7 @@ See [ASGI Mounts](../topics/asgi-mounts.md) for full behavior, examples, and con
 
 Mounted ASGI apps are outside Bolt middleware/auth/CORS flow and currently use a buffered response bridge (not true streaming passthrough).
 
-#### api.mount_django(path, app=None, *, clear_root_path=False)
+#### api.mount_django(path, app=None, *, clear_root_path=False, include_in_schema=False)
 
 Convenience wrapper for mounting Django's ASGI app (or a custom ASGI app) under a prefix.
 
@@ -335,6 +335,7 @@ See [ASGI Mounts](../topics/asgi-mounts.md) for usage examples and dispatch/conf
 
 `mount_django()` inherits the same mount boundary and buffered-bridge behavior as `mount_asgi()`.
 Use `clear_root_path=True` when Django URL patterns already include the mount prefix.
+Set `include_in_schema=True` to discover mounted Django URL patterns for OpenAPI output.
 
 ### Native routes
 

@@ -255,6 +255,22 @@ async def create_user():
     return {"id": 1}
 ```
 
+### Django mounts
+
+Mounted Django apps are hidden from the schema by default:
+
+```python
+api.mount_django("/django")
+```
+
+Set `include_in_schema=True` to discover their URL patterns:
+
+```python
+api.mount_django("/plugins", clear_root_path=True, include_in_schema=True)
+```
+
+Bolt adds only endpoints found in the Django URLconf. Bolt documents paths, path parameters, methods, docstrings, and URL namespaces. It marks unknown inputs with `x-django-openapi-unknown-inputs: true`. POST, PUT, PATCH and DELETE operations also get an empty `requestBody` with a note. Bolt does not guess parameter schemas or response schemas. A Bolt route with the same method and path wins. `OpenAPIConfig(exclude_paths=...)` also applies. See [ASGI Mounts](asgi-mounts.md#openapi-discovery).
+
 ### Framework error responses
 
 The schema documents framework errors from route metadata:

@@ -21,6 +21,7 @@ from ..serializers.fields import _FieldMarker
 from ..typing import is_msgspec_struct, is_optional, resolve_type_alias, unwrap_optional
 from ..views import _layer
 from .diagnostics import OpenAPISchemaError, find_unsupported_value, handler_label
+from .django_urls import discover_django_operations
 from .response_spec import ResponseSpec, body_annotation_media, response_class_media
 from .spec import (
     Example,
@@ -63,6 +64,13 @@ _FRAMEWORK_ERROR_DESCRIPTIONS = {
     "422": "Validation Error - Request data failed validation",
     "429": "Too Many Requests - Rate limit exceeded",
 }
+
+_HTTP_METHOD_FIELDS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+
+
+def _canonical_path(path: str) -> str:
+    """Return a collision key that ignores a trailing slash."""
+    return "/" if path == "/" else path.rstrip("/")
 
 
 def _wire_body_schema(body_type: Any) -> Schema | None:
@@ -297,6 +305,7 @@ class SchemaGenerator:
         self._opaque_operations: list[str] = []
         self._qualified_components: list[str] = []
         self._error_problems: set[str] = set()
+        self._django_problems: set[str] = set()
 
     @staticmethod
     def _schema_kwargs(**kwargs: Any) -> dict[str, Any]:
@@ -613,6 +622,57 @@ class SchemaGenerator:
                 paths[ws_path].extensions = {}
             paths[ws_path].extensions["x-websocket"] = True
 
+        # Process Django URL patterns from mounts that opt in to documentation.
+        # Bolt routes are already in ``paths``, so a matching method and path
+        # keeps the Bolt operation. Trailing slashes do not affect collisions.
+        bolt_keys = {
+            (method, _canonical_path(raw_path))
+            for raw_path, item in paths.items()
+            for method in _HTTP_METHOD_FIELDS
+            if getattr(item, method, None) is not None
+        }
+        path_by_canonical = {_canonical_path(raw_path): raw_path for raw_path in paths}
+        django_keys: set[tuple[str, str]] = set()
+
+        for mount_prefix, mount_meta in self.api._asgi_mount_openapi.items():
+            if _layer(mount_meta["include_in_schema"], self.api.include_in_schema) is False:
+                continue
+
+            discovered_operations = discover_django_operations(
+                prefix=mount_prefix,
+                clear_root_path=mount_meta["clear_root_path"],
+                config=self.config,
+                diagnostics=self._django_problems,
+            )
+
+            for discovered in discovered_operations:
+                if discovered.path.startswith(self.config.path):
+                    continue
+                if any(discovered.path.startswith(prefix) for prefix in self.config.exclude_paths):
+                    continue
+
+                method = discovered.method.lower()
+                canonical = _canonical_path(discovered.path)
+                key = (method, canonical)
+                if key in bolt_keys:
+                    self._django_problems.add(
+                        f"mounted Django operation shadowed by a Bolt route: {discovered.method} {discovered.path}"
+                    )
+                    continue
+                if key in django_keys:
+                    self._django_problems.add(
+                        f"duplicate mounted Django operation: {discovered.method} {discovered.path}"
+                    )
+                    continue
+
+                django_keys.add(key)
+                target_path = path_by_canonical.setdefault(canonical, discovered.path)
+                if target_path not in paths:
+                    paths[target_path] = PathItem()
+                setattr(paths[target_path], method, discovered.operation)
+                if discovered.operation.tags:
+                    collected_tags.update(discovered.operation.tags)
+
         openapi.paths = paths
 
         if has_query_operation:
@@ -632,7 +692,9 @@ class SchemaGenerator:
         # Collect and merge tags
         openapi.tags = self._collect_tags(collected_tags)
 
-        if self.config.strict and (self._opaque_operations or self._qualified_components or self._error_problems):
+        if self.config.strict and (
+            self._opaque_operations or self._qualified_components or self._error_problems or self._django_problems
+        ):
             problems = []
             if self._opaque_operations:
                 problems.append(
@@ -645,6 +707,7 @@ class SchemaGenerator:
                     "short name (rename one): " + ", ".join(self._qualified_components)
                 )
             problems.extend(sorted(self._error_problems))
+            problems.extend(sorted(self._django_problems))
             raise OpenAPIStrictError("OpenAPI strict mode: " + "; ".join(problems))
 
         return openapi

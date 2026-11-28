@@ -665,6 +665,7 @@ class BoltAPI:
         # Django admin configuration (controlled by --no-admin flag)
         self._admin_routes_registered = False
         self._asgi_mounts: list[tuple[str, Callable[..., Any]]] = []
+        self._asgi_mount_openapi: dict[str, dict[str, Any]] = {}
         # MCP mount definitions (dicts consumed by _core.register_mcp_mounts).
         # Populated by bolt_mcp.mount_mcp; empty for APIs without MCP.
         self._mcp_mounts: list[dict[str, Any]] = []
@@ -3492,6 +3493,13 @@ class BoltAPI:
             self._asgi_mount_prefixes.add(new_asgi_prefix)
             self._asgi_mounts.append((new_asgi_prefix, asgi_app))
 
+            mount_meta = app._asgi_mount_openapi.get(asgi_prefix)
+            if mount_meta is not None:
+                self._asgi_mount_openapi[new_asgi_prefix] = {
+                    **mount_meta,
+                    "include_in_schema": _layer(mount_meta["include_in_schema"], app.include_in_schema),
+                }
+
         self._mcp_mounts.extend(child_mcp_mounts)
         # Last, so that a mount that raises does not change the formatter.
         if child_formatter is not None:
@@ -3506,11 +3514,8 @@ class BoltAPI:
                 middleware_meta["can_sync_dispatch"] = False
                 middleware_meta["can_lane_dispatch"] = False
 
-    def mount_asgi(self, path: str, app: Callable[..., Any]) -> None:
-        """Mount an ASGI app at a static prefix (evaluated after Bolt route miss)."""
-        if not callable(app):
-            raise TypeError(f"mount_asgi() expects a callable ASGI application, got {type(app).__name__}")
-
+    def _resolve_asgi_mount_path(self, path: str) -> str:
+        """Normalize an ASGI mount path with this API's prefix."""
         mount_path = _normalize_mount_prefix(path)
 
         if self.prefix:
@@ -3519,13 +3524,29 @@ class BoltAPI:
             else:
                 mount_path = _normalize_mount_prefix(self.prefix + mount_path)
 
+        return mount_path
+
+    def mount_asgi(self, path: str, app: Callable[..., Any]) -> None:
+        """Mount an ASGI app at a static prefix (evaluated after Bolt route miss)."""
+        if not callable(app):
+            raise TypeError(f"mount_asgi() expects a callable ASGI application, got {type(app).__name__}")
+
+        mount_path = self._resolve_asgi_mount_path(path)
+
         if mount_path in self._asgi_mount_prefixes:
             raise ValueError(f"Duplicate ASGI mount prefix: {mount_path}")
 
         self._asgi_mount_prefixes.add(mount_path)
         self._asgi_mounts.append((mount_path, app))
 
-    def mount_django(self, path: str, app: Any | None = None, *, clear_root_path: bool = False) -> None:
+    def mount_django(
+        self,
+        path: str,
+        app: Any | None = None,
+        *,
+        clear_root_path: bool = False,
+        include_in_schema: bool = False,
+    ) -> None:
         """Mount Django's ASGI app at a path prefix (convenience wrapper over mount_asgi).
 
         Args:
@@ -3534,7 +3555,13 @@ class BoltAPI:
             clear_root_path: Set ``root_path=""`` before Django sees the scope.
                 Required when URL patterns already include the mount prefix
                 (e.g. ``/admin/...``).
+            include_in_schema: Discover Django URL patterns for OpenAPI output.
+                The generated operations are conservative. Bolt routes win on
+                path and method collisions.
         """
+        if not isinstance(include_in_schema, bool):
+            raise TypeError(f"include_in_schema must be a bool, got {type(include_in_schema).__name__}")
+
         asgi_app = app
         if asgi_app is None:
             asgi_app = get_asgi_application()
@@ -3557,7 +3584,12 @@ class BoltAPI:
         if isinstance(asgi_app, ASGIHandler):
             django_mount_wrapper._bolt_http_only = True
 
+        mount_path = self._resolve_asgi_mount_path(path)
         self.mount_asgi(path, django_mount_wrapper)
+        self._asgi_mount_openapi[mount_path] = {
+            "include_in_schema": include_in_schema,
+            "clear_root_path": clear_root_path,
+        }
 
     def mount_mcp(
         self,

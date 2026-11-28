@@ -13,7 +13,7 @@ Use this when you want to serve existing Django URLconf apps (for example admin,
 Django-Bolt provides two mount APIs:
 
 - `api.mount_asgi(path, app)`: Mount any HTTP or WebSocket ASGI callable.
-- `api.mount_django(path, app=None, *, clear_root_path=False)`: Mount Django's ASGI app (or a provided ASGI app).
+- `api.mount_django(path, app=None, *, clear_root_path=False, include_in_schema=False)`: Mount Django's ASGI app (or a provided ASGI app).
 
 These mounts do not support the lifespan protocol. Start and stop the app yourself.
 
@@ -131,6 +131,35 @@ Use `clear_root_path=True` when the mounted Django app's URL patterns already in
 - Example: admin URL patterns are `/admin/...` and you mount at `/admin`.
   - With `clear_root_path=True`, Django sees full paths like `/admin/login/`.
 - If Django URL patterns are relative to the mount root (for example `/login/` under the mount), keep the default `clear_root_path=False`.
+
+### OpenAPI discovery
+
+`mount_django()` can document mounted Django endpoints:
+
+```python
+api.mount_django("/plugins", clear_root_path=True, include_in_schema=True)
+```
+
+`include_in_schema=False` is the default. Bolt reads the URLconf during schema generation. Bolt does not import a schema from the mounted app.
+
+Bolt adds only endpoints found in the Django URLconf. It applies the same `clear_root_path` rules as request dispatch.
+
+Bolt documents these facts:
+
+- paths from `path()` and `re_path()` patterns
+- path parameters from Django converters and named regex groups
+- methods from class-based views and `require_http_methods()`
+- summaries and descriptions from view docstrings or URL names
+- tags from URL namespaces
+- a `200` response with a description and no body schema
+
+Input fields are not always in the URLconf. Bolt adds `x-django-openapi-unknown-inputs: true` to each discovered operation. It also adds a description note. POST, PUT, PATCH and DELETE operations get an empty `requestBody` with a note. Bolt does not invent a parameter schema.
+
+Bolt does not call the Django view. It does not add a response schema that the URLconf does not declare.
+
+Bolt routes take precedence. A Bolt route with the same method and path replaces the Django operation. A Bolt route with another method on the same path is added next to it. `OpenAPIConfig(exclude_paths=...)` also applies to discovered Django operations.
+
+`OpenAPIConfig(strict=True)` reports shadowed or duplicate Django operations once during generation.
 
 ## Rules and constraints
 
