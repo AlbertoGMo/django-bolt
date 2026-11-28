@@ -110,6 +110,7 @@ from .openapi import (
     OpenAPIConfig,
     RapidocRenderPlugin,
     RedocRenderPlugin,
+    ResponseSpec,
     ScalarRenderPlugin,
     StoplightRenderPlugin,
     SwaggerRenderPlugin,
@@ -271,6 +272,7 @@ __all__ = [
     "get_auth_context",
     # OpenAPI
     "OpenAPIConfig",
+    "ResponseSpec",
     "SwaggerRenderPlugin",
     "RedocRenderPlugin",
     "ScalarRenderPlugin",

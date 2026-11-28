@@ -106,16 +106,21 @@ async def template():
 Use the `render()` function to render Django templates. It works like [Django's `render()` shortcut](https://docs.djangoproject.com/en/dev/topics/http/shortcuts/#render):
 
 ```python
-from django_bolt import Request
+from django_bolt import HTMLResponse, Request
 from django_bolt.shortcuts import render
 
 @api.get("/page")
-async def show_page(request: Request):
+async def show_page(request: Request) -> HTMLResponse:
     return render(request, "myapp/page.html", {
         "title": "My Page",
         "items": ["item1", "item2"],
     })
 ```
+
+`render()` returns `HTMLResponse` for HTML content.
+A custom non-HTML `content_type` returns a generic `Response`.
+The annotation above tells OpenAPI to document `200 text/html` with a string body.
+An unannotated handler gets a successful response with no body schema.
 
 The `auth` context processor gives the template the `user` of the request. In an async handler, a template that reads `{{ user }}` loads the user, and the event loop waits for the query. To not block the loop, load the user first:
 
@@ -153,7 +158,7 @@ Parameters:
 | `request` | `Request` | required | The request object |
 | `template_name` | `str` | required | Path to the template file |
 | `context` | `dict` | `None` | Template context variables |
-| `content_type` | `str` | `None` | Response content type |
+| `content_type` | `str` | `MediaType.HTML` | Response content type |
 | `status` | `int` | `200` | HTTP status code |
 | `using` | `str` | `None` | Template engine to use |
 
@@ -476,17 +481,56 @@ async def get_user(user_id: int) -> User:
     return {"id": user_id, "username": "john", "email": "john@example.com"}
 ```
 
-The schema describes the body of the default status code of the route. Bolt validates a `JSONResponse` or `Response` only when its status code is that default. A response with another status code, such as a 400 with a map of field errors, is encoded as-is. To document other status codes, use the per-status-code form below. It does not validate them either.
+A data annotation describes the body of a bare return.
+Bolt validates that body against the type.
+A native response carries its own wire body.
+Bolt sends `BoltResponse` and Django `HttpResponse` objects as they are.
+It does not read or validate their bodies.
+Convert models, QuerySets, Serializer instances, and custom objects to JSON-ready data first.
+Bolt sends the body that you give it.
+
+Return plain data when you want validation:
 
 ```python
-from django_bolt import JSONResponse
-
 @api.post("/users", status_code=201)
 async def create_user(body: UserCreate) -> User:
     if await username_taken(body.username):
-        return JSONResponse({"username": ["Already taken."]}, status_code=400)  # not validated
-    return JSONResponse(await create(body), status_code=201)  # validated as User
+        return 400, {"username": ["Already taken."]}
+    return await create(body)
 ```
+
+### Native responses from handlers
+
+Use a native response for an error or a redirect that the handler sends itself.
+Bolt sends that response as-is.
+It does not validate its body.
+Declare these statuses in OpenAPI with `responses=`.
+See [Extra responses with `responses=`](openapi.md#extra-responses-with-responses) for the declaration syntax.
+
+```python
+import msgspec
+
+from django_bolt import JSONResponse, PlainTextResponse, RedirectResponse
+
+class Item(msgspec.Struct):
+    name: str
+
+@api.get("/items/{item_id}", validate_response=True)
+async def get_item(item_id: int) -> Item:
+    if item_id == 0:
+        return JSONResponse({"detail": "missing"}, status_code=404)
+    if item_id == 1:
+        return PlainTextResponse("conflict", status_code=409)
+    if item_id == 2:
+        return RedirectResponse("/items/3", status_code=302)
+    return Item(name="ok")
+```
+
+`responses=` only changes the OpenAPI document.
+It does not add runtime validation.
+The success type still validates bare returns.
+The `302`, `404`, and `409` above are not validated.
+Bolt sets the `Location` header when it sends a redirect.
 
 ### Per-status-code response schemas
 

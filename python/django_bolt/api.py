@@ -10,7 +10,7 @@ import os
 import re
 import sys
 import threading
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from typing import Any, get_origin, get_type_hints
 
@@ -86,6 +86,7 @@ from .openapi import (
     StoplightRenderPlugin,
     SwaggerRenderPlugin,
 )
+from .openapi.response_spec import is_response_annotation, normalize_responses
 from .openapi.routes import OpenAPIRouteRegistrar
 from .pagination import extract_pagination_item_type
 from .responses import JSONResponse as _JSONResponse
@@ -743,6 +744,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -758,6 +760,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -775,6 +778,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -790,6 +794,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -807,6 +812,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -822,6 +828,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -839,6 +846,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -854,6 +862,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -871,6 +880,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -886,6 +896,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -903,6 +914,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -918,6 +930,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -935,6 +948,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -950,6 +964,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -967,6 +982,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -982,6 +998,7 @@ class BoltAPI:
             path,
             name=name,
             response_model=response_model,
+            responses=responses,
             status_code=status_code,
             validate_response=validate_response,
             guards=guards,
@@ -1150,6 +1167,7 @@ class BoltAPI:
         guards: list[Any] | None = None,
         auth: list[Any] | None = None,
         status_code: int | None = None,
+        responses: Mapping[Any, Any] | None = None,
         validate_response: bool | None = None,
         tags: list[str] | None = None,
         include_in_schema: bool | None = None,
@@ -1193,6 +1211,7 @@ class BoltAPI:
                 guards=guards,
                 auth=auth,
                 status_code=status_code,
+                responses=responses,
                 tags=tags,
                 include_in_schema=include_in_schema,
                 validate_response=validate_response,
@@ -1225,6 +1244,7 @@ class BoltAPI:
         guards: list[Any] | None = None,
         auth: list[Any] | None = None,
         status_code: int | None = None,
+        responses: Mapping[Any, Any] | None = None,
         validate_response: bool | None = None,
         lookup_field: str = "pk",
         tags: list[str] | None = None,
@@ -1284,6 +1304,7 @@ class BoltAPI:
                 guards=guards,
                 auth=auth,
                 status_code=status_code,
+                responses=responses,
                 lookup_field=lookup_field,
                 tags=tags,
                 include_in_schema=include_in_schema,
@@ -1337,6 +1358,7 @@ class BoltAPI:
         *,
         name: str | None = None,
         response_model: Any = _RESPONSE_MODEL_UNSET,
+        responses: Mapping[Any, Any] | None = None,
         status_code: int | None = None,
         validate_response: bool | None = None,
         guards: list[Any] | None = None,
@@ -1529,6 +1551,14 @@ class BoltAPI:
                 type_hints = get_type_hints(fn, globalns=globalns, include_extras=True)
                 final_response_type = type_hints.get("return", None)
 
+            # A response class describes the wire response, not a body type.
+            # Keep it for OpenAPI and do not build a validation contract from it.
+            if is_response_annotation(final_response_type):
+                meta["response_annotation"] = final_response_type
+                final_response_type = None
+            else:
+                meta["response_annotation"] = None
+
             # Extract metadata from final type (after priority resolution)
             if final_response_type is not None:
                 meta["response_type"] = final_response_type
@@ -1539,6 +1569,7 @@ class BoltAPI:
                 meta["response_type"] = None
             meta["validate_response"] = route_validate_response
             meta["response_class"] = response_class
+            meta["openapi_responses"] = normalize_responses(responses)
             meta["include_in_schema"] = include_in_schema
             # Pre-compute stream annotation analysis (registration time only)
             meta["_stream_info"] = _extract_stream_item_type(meta["response_type"])

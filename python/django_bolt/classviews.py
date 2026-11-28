@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, get_type_hints
 
@@ -68,6 +68,7 @@ def expand_api_view(
     guards: list[Any] | None = None,
     auth: list[Any] | None = None,
     status_code: int | None = None,
+    responses: Mapping[Any, Any] | None = None,
     tags: list[str] | None = None,
     include_in_schema: bool | None = None,
     validate_response: bool | None = None,
@@ -137,6 +138,7 @@ def expand_api_view(
             "name": view_name,
             "_name_explicit": name is not None,
             "response_model": _RESPONSE_MODEL_UNSET,  # Use method's return annotation
+            "responses": responses,
             "status_code": merged_status_code,
             "validate_response": merged_validate_response,
             "guards": merged_guards,
@@ -174,6 +176,7 @@ def expand_viewset(
     guards: list[Any] | None = None,
     auth: list[Any] | None = None,
     status_code: int | None = None,
+    responses: Mapping[Any, Any] | None = None,
     lookup_field: str = "pk",
     tags: list[str] | None = None,
     include_in_schema: bool | None = None,
@@ -298,6 +301,7 @@ def expand_viewset(
             "name": route_name,
             "_name_explicit": name is not None,
             "response_model": method_response_model,
+            "responses": responses,
             "status_code": merged_status_code,
             "validate_response": merged_validate_response,
             "guards": merged_guards,
@@ -318,6 +322,7 @@ def expand_viewset(
             lookup_field=actual_lookup_field,
             include_in_schema=base_include_in_schema,
             validate_response=validate_response,
+            responses=responses,
             base_name=vs_base,
             base_name_explicit=name is not None,
             _router_middleware=_router_middleware,
@@ -336,6 +341,7 @@ def iter_custom_actions(
     base_name_explicit: bool = False,
     include_in_schema: bool | None = None,
     validate_response: bool | None = None,
+    responses: Mapping[Any, Any] | None = None,
     _router_middleware: list[Any] | None = None,
     _router_auth: list[Any] | None = None,
     _router_guards: list[Any] | None = None,
@@ -463,6 +469,7 @@ def iter_custom_actions(
                 "name": action_route_name,
                 "_name_explicit": base_name_explicit or attr.name is not None,
                 "response_model": attr.response_model,
+                "responses": responses,
                 "status_code": attr.status_code,
                 "validate_response": final_validate_response,
                 "guards": final_guards,

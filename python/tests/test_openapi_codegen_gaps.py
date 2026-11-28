@@ -416,4 +416,4 @@ def test_non_strict_mode_keeps_generating_for_opaque_responses():
         return {"a": 1}
 
     schema = _get_schema(api)
-    assert _ok_response(schema, "/untyped")["content"]["application/json"]["schema"] == {"type": "object"}
+    assert _ok_response(schema, "/untyped") == {"description": "Successful response"}

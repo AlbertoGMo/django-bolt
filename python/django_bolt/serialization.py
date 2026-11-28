@@ -312,8 +312,19 @@ def _response_class_wire_meta(
     return (_infer_wire_response_type(media_type), custom_ct, headers_list, cookies_data)
 
 
+def _is_native_response_annotation(annotation: Any) -> bool:
+    """Return whether an annotation names a response object, not a body type."""
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        return any(
+            isinstance(arg, type) and issubclass(arg, (BoltResponse, DjangoHttpResponse))
+            for arg in get_args(annotation)
+        )
+    return isinstance(annotation, type) and issubclass(annotation, (BoltResponse, DjangoHttpResponse))
+
+
 def _response_validation_is_required(annotation: Any) -> bool:
-    if annotation is None:
+    if annotation is None or _is_native_response_annotation(annotation):
         return False
     return annotation not in _VALIDATION_NOOP_TYPES
 
@@ -995,44 +1006,19 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
             "(JSONResponse, PlainTextResponse, HTMLResponse, RedirectResponse, etc.)"
         )
 
-    # The response type describes the body of the default status code only. A
-    # JSON or Response with another status (a 400 error map, a 202 receipt)
-    # carries a different body, so Bolt encodes it as-is. Per-status schemas
-    # come from ``response_model={code: type}``.
+    # The response type describes a bare return only. Native responses carry
+    # their own wire body, so Bolt encodes them as-is. Per-status schemas come
+    # from ``response_model={code: type}`` and document the schema only.
     async def response_type_handler(result: Any) -> ResponseWireV1:
         # The lookup gives an exact response type its own class. This check only skips it.
         if (cls := result.__class__) is not JSONResponse and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
             cls = _response_base_class(result)
         if cls is JSONResponse:
-            if validator_async is not None and result.status_code == default_status_code:
-                try:
-                    validated = await validator_async(result.data)
-                except ResponseValidationError:
-                    raise
-                except Exception as exc:
-                    _raise_response_validation_error(exc)
-                data_bytes = _json.encode(validated)
-            else:
-                data_bytes = result.to_bytes()
+            data_bytes = result.to_bytes()
             cookies = getattr(result, "_cookies", None)
             return _wire_bytes(result.status_code, _build_wire_meta("json", result.headers, cookies), data_bytes)
         if cls is ResponseClass:
-            # Bytes-like content is a pre-encoded body — skip the response
-            # validator, it only applies to structured data (issue #305).
-            if (
-                validator_async is not None
-                and result.status_code == default_status_code
-                and not isinstance(result.content, (bytes, bytearray, memoryview))
-            ):
-                try:
-                    validated = await validator_async(result.content)
-                except ResponseValidationError:
-                    raise
-                except Exception as exc:
-                    _raise_response_validation_error(exc)
-                body = _render_response_body(validated, result.media_type)
-            else:
-                body = _render_response_body(result.content, result.media_type)
+            body = _render_response_body(result.content, result.media_type)
             cookies = getattr(result, "_cookies", None)
             meta = _response_class_wire_meta(result.media_type, result.headers, cookies)
             return _wire_bytes(result.status_code, meta, body)
@@ -1043,35 +1029,11 @@ def compile_response_handlers(meta: HandlerMetadata | dict[str, Any]) -> None:
         if (cls := result.__class__) is not JSONResponse and cls not in _RESPONSE_CLASSES:  # pragma: no mutate
             cls = _response_base_class(result)
         if cls is JSONResponse:
-            if validator_sync is not None and result.status_code == default_status_code:
-                try:
-                    validated = validator_sync(result.data)
-                except ResponseValidationError:
-                    raise
-                except Exception as exc:
-                    _raise_response_validation_error(exc)
-                data_bytes = _json.encode(validated)
-            else:
-                data_bytes = result.to_bytes()
+            data_bytes = result.to_bytes()
             cookies = getattr(result, "_cookies", None)
             return _wire_bytes(result.status_code, _build_wire_meta("json", result.headers, cookies), data_bytes)
         if cls is ResponseClass:
-            # Bytes-like content is a pre-encoded body — skip the response
-            # validator, it only applies to structured data (issue #305).
-            if (
-                validator_sync is not None
-                and result.status_code == default_status_code
-                and not isinstance(result.content, (bytes, bytearray, memoryview))
-            ):
-                try:
-                    validated = validator_sync(result.content)
-                except ResponseValidationError:
-                    raise
-                except Exception as exc:
-                    _raise_response_validation_error(exc)
-                body = _render_response_body(validated, result.media_type)
-            else:
-                body = _render_response_body(result.content, result.media_type)
+            body = _render_response_body(result.content, result.media_type)
             cookies = getattr(result, "_cookies", None)
             meta = _response_class_wire_meta(result.media_type, result.headers, cookies)
             return _wire_bytes(result.status_code, meta, body)

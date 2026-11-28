@@ -5,7 +5,7 @@ Provides hierarchical routing with middleware inheritance.
 Routes defined on a router inherit the router's middleware, auth, and guards.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Optional
 
 from .classviews import expand_api_view, expand_viewset, iter_custom_actions
@@ -228,6 +228,7 @@ class Router:
         guards: list[Any] | None = None,
         auth: list["AuthenticationBackend"] | None = None,
         status_code: int | None = None,
+        responses: Mapping[Any, Any] | None = None,
         tags: list[str] | None = None,
         include_in_schema: bool | None = None,
         validate_response: bool | None = None,
@@ -243,6 +244,7 @@ class Router:
                 guards=guards,
                 auth=auth,
                 status_code=status_code,
+                responses=responses,
                 tags=tags,
                 include_in_schema=include_in_schema,
                 validate_response=validate_response,
@@ -263,6 +265,7 @@ class Router:
         guards: list[Any] | None = None,
         auth: list["AuthenticationBackend"] | None = None,
         status_code: int | None = None,
+        responses: Mapping[Any, Any] | None = None,
         lookup_field: str = "pk",
         tags: list[str] | None = None,
         include_in_schema: bool | None = None,
@@ -278,6 +281,7 @@ class Router:
                 guards=guards,
                 auth=auth,
                 status_code=status_code,
+                responses=responses,
                 lookup_field=lookup_field,
                 tags=tags,
                 include_in_schema=include_in_schema,

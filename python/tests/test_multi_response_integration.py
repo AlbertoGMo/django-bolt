@@ -76,7 +76,7 @@ def test_tuple_400_error():
 
 
 def test_json_response_404():
-    """JSONResponse(data, status_code=404) returns 404 with validated body."""
+    """JSONResponse(data, status_code=404) returns 404 with the declared body."""
     api = BoltAPI()
 
     @api.get("/items/{item_id}", response_model={200: OkSchema, 404: ErrorSchema})

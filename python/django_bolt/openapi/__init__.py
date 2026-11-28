@@ -10,9 +10,11 @@ from .plugins import (
     SwaggerRenderPlugin,
     YamlRenderPlugin,
 )
+from .response_spec import ResponseSpec
 
 __all__ = [
     "OpenAPIConfig",
+    "ResponseSpec",
     "SwaggerRenderPlugin",
     "RedocRenderPlugin",
     "ScalarRenderPlugin",

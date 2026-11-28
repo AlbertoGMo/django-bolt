@@ -19,7 +19,7 @@ from .middleware.django_adapter import (
 )
 from .middleware.django_loader import get_django_middleware_stack
 from .middleware_response import _BODY_BYTES
-from .responses import Response
+from .responses import HTMLResponse, Response
 
 if TYPE_CHECKING:
     from .error_handlers import BoltError
@@ -45,12 +45,14 @@ _HOP_BY_HOP_HEADERS = frozenset(
 
 def render(
     request, template_name: str, context=None, content_type: str | MediaType = MediaType.HTML, status=200, using=None
-):
-    """
-    Return an HttpResponse whose content is filled with the result of calling
-    django.template.loader.render_to_string() with the passed arguments.
+) -> HTMLResponse | Response:
+    """Render a template and return a Bolt HTML response by default.
+
+    A custom ``content_type`` that is not HTML uses the generic ``Response``.
     """
     content = loader.render_to_string(template_name, context, request, using=using)
+    if content_type in (None, MediaType.HTML, "text/html") or str(content_type).startswith("text/html;"):
+        return HTMLResponse(content, status_code=status)
     return Response(content=content, media_type=content_type, status_code=status)
 
 

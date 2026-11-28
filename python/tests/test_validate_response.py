@@ -124,11 +124,10 @@ def test_validate_response_view_and_viewset_inheritance():
         assert b"Response validation error" in strict_action.content
 
 
-def test_return_annotation_validates_only_the_default_status():
-    """The return annotation describes the body of the default status.
+def test_return_annotation_validates_only_bare_data():
+    """The return annotation describes the body of a bare return.
 
-    A ``JSONResponse`` or ``Response`` with another status code carries a different
-    body, such as a field error map. Bolt encodes it as-is.
+    A native response carries its own wire body. Bolt encodes it as-is.
     """
     api = BoltAPI()
 
@@ -157,7 +156,9 @@ def test_return_annotation_validates_only_the_default_status():
         assert unprocessable.status_code == 422
         assert unprocessable.json() == {"price": ["Must be positive."]}
 
-        assert client.post("/items?flag=wrong").status_code == 500
+        wrong = client.post("/items?flag=wrong")
+        assert wrong.status_code == 201
+        assert wrong.json() == {"name": "no-price"}
         assert client.post("/items").status_code == 201
 
         sync_bad = client.get("/sync-items?flag=bad")

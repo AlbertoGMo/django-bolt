@@ -16,19 +16,12 @@ import msgspec
 from django.conf import settings as django_settings
 
 from ..datastructures import UploadFile
-from ..responses import (
-    BufferedFileResponse,
-    EventSourceResponse,
-    FileResponse,
-    HTMLResponse,
-    PlainTextResponse,
-    RedirectResponse,
-    StreamingResponse,
-)
+from ..responses import RedirectResponse
 from ..serializers.fields import _FieldMarker
 from ..typing import is_msgspec_struct, is_optional, resolve_type_alias, unwrap_optional
 from ..views import _layer
 from .diagnostics import OpenAPISchemaError, find_unsupported_value, handler_label
+from .response_spec import ResponseSpec, body_annotation_media, response_class_media
 from .spec import (
     Example,
     OpenAPI,
@@ -64,25 +57,20 @@ class OpenAPIStrictError(ValueError):
     """
 
 
-# ``response_class`` → (media type, body schema). ``RedirectResponse`` is handled
-# separately (3xx, no body). Order matters: subclasses before their bases.
-_RESPONSE_CLASS_MEDIA: tuple[tuple[type, str, Schema], ...] = (
-    (HTMLResponse, "text/html", Schema(type="string")),
-    (PlainTextResponse, "text/plain", Schema(type="string")),
-    (EventSourceResponse, "text/event-stream", Schema(type="string")),
-    (StreamingResponse, "application/octet-stream", Schema(type="string", format="binary")),
-    (BufferedFileResponse, "application/octet-stream", Schema(type="string", format="binary")),
-    (FileResponse, "application/octet-stream", Schema(type="string", format="binary")),
-)
-
-
-def _response_class_media(response_class: type | None) -> tuple[str, Schema] | None:
-    if response_class is None:
-        return None
-    for cls, media_type, schema in _RESPONSE_CLASS_MEDIA:
-        if issubclass(response_class, cls):
-            return media_type, schema
+def _wire_body_schema(body_type: Any) -> Schema | None:
+    """Return the schema of a raw wire body type, or None for a data type."""
+    if body_type is str:
+        return Schema(type="string")
+    if body_type in (bytes, bytearray, memoryview):
+        return Schema(type="string", format="binary")
     return None
+
+
+def _response_class_media(response_class: Any) -> tuple[str, Any] | None:
+    """Return the media type and body type of a native response class."""
+    if not isinstance(response_class, type):
+        return None
+    return response_class_media(response_class)
 
 
 def _struct_origin(annotation: Any) -> type | None:
@@ -640,8 +628,8 @@ class SchemaGenerator:
             problems = []
             if self._opaque_operations:
                 problems.append(
-                    "routes with an untyped JSON response (add a return annotation or response_model): "
-                    + ", ".join(self._opaque_operations)
+                    "routes with an untyped successful response "
+                    "(add a return annotation, response_model, or responses): " + ", ".join(self._opaque_operations)
                 )
             if self._qualified_components:
                 problems.append(
@@ -1041,6 +1029,51 @@ class SchemaGenerator:
             required=True,
         )
 
+    def _declared_schema(self, body_type: Any) -> Schema | Reference | None:
+        """Return the schema of a declared body type without registering a class name."""
+        if body_type is None:
+            return None
+        wire_schema = _wire_body_schema(body_type)
+        if wire_schema is not None:
+            return wire_schema
+        return self._type_to_schema(body_type, register_component=True)
+
+    def _typed_response(
+        self,
+        description: str,
+        body_type: Any,
+        *,
+        media_type: str | None = None,
+        include_examples: bool = True,
+    ) -> OpenAPIResponse:
+        """Build one response with the media type of its declared body."""
+        if media_type is None:
+            media_type, _ = body_annotation_media(body_type)
+        media = OpenAPIMediaType(schema=self._declared_schema(body_type))
+        if media_type == "application/json" and include_examples and body_type is not None:
+            media.examples = _build_union_examples(body_type)
+        return OpenAPIResponse(description=description, content={media_type: media})
+
+    def _declared_response(self, status: str, spec: ResponseSpec) -> OpenAPIResponse:
+        """Build a response from a route ``responses`` declaration."""
+        if status.isdigit():
+            code = int(status)
+            description = http.client.responses.get(code, f"Response {code}")
+        else:
+            description = "Default response"
+        if spec.description is not None:
+            description = spec.description
+
+        if spec.schema is None and spec.media_type == "application/json":
+            return OpenAPIResponse(description=description)
+
+        body_type = spec.schema
+        media_type = spec.media_type
+        media = response_class_media(body_type)
+        if media is not None:
+            media_type, body_type = media
+        return self._typed_response(description, body_type, media_type=media_type)
+
     def _extract_responses(
         self, meta: dict[str, Any], handler_id: int, *, method: str = "", path: str = ""
     ) -> dict[str, OpenAPIResponse]:
@@ -1054,50 +1087,37 @@ class SchemaGenerator:
             Dictionary mapping status codes to Response objects.
         """
         responses: dict[str, OpenAPIResponse] = {}
+        declared_responses: dict[str, ResponseSpec] = meta.get("openapi_responses") or {}
+        default_status = meta.get("default_status_code", 200)
+        response_class = meta.get("response_class") or meta.get("response_annotation")
 
         if meta.get("is_multi_response"):
-            # Multi-response mode: per-status-code response schemas
             response_map = meta["response_map"]
             for code in sorted(c for c in response_map if isinstance(c, int)):
-                resp_type = response_map[code]
-                desc = http.client.responses.get(code, f"Response {code}")
-                if resp_type is None:
-                    responses[str(code)] = OpenAPIResponse(description=desc)
+                response_type = response_map[code]
+                description = http.client.responses.get(code, f"Response {code}")
+                if response_type is None:
+                    responses[str(code)] = OpenAPIResponse(description=description)
                 else:
-                    schema = self._type_to_schema(resp_type, register_component=True)
-                    responses[str(code)] = OpenAPIResponse(
-                        description=desc,
-                        content={
-                            "application/json": OpenAPIMediaType(
-                                schema=schema,
-                                examples=_build_union_examples(resp_type),
-                            )
-                        },
-                    )
-            # Ellipsis catch-all → OpenAPI "default" response
+                    media = response_class_media(response_type)
+                    if media is not None:
+                        media_type, body_type = media
+                    else:
+                        media_type, body_type = body_annotation_media(response_type)
+                    responses[str(code)] = self._typed_response(description, body_type, media_type=media_type)
             if ... in response_map:
                 ellipsis_type = response_map[...]
                 if ellipsis_type is None:
                     responses["default"] = OpenAPIResponse(description="Default response")
                 else:
-                    schema = self._type_to_schema(ellipsis_type, register_component=True)
-                    responses["default"] = OpenAPIResponse(
-                        description="Default response",
-                        content={
-                            "application/json": OpenAPIMediaType(
-                                schema=schema,
-                                examples=_build_union_examples(ellipsis_type),
-                            )
-                        },
-                    )
-            # fall through to error response logic below
+                    media = response_class_media(ellipsis_type)
+                    if media is not None:
+                        media_type, body_type = media
+                    else:
+                        media_type, body_type = body_annotation_media(ellipsis_type)
+                    responses["default"] = self._typed_response("Default response", body_type, media_type=media_type)
         else:
-            # Single-response mode (existing behavior, unchanged)
-            # Get response type
             response_type = meta.get("response_type")
-            default_status = meta.get("default_status_code", 200)
-
-            response_class = meta.get("response_class")
             has_type = bool(response_type) and response_type != inspect._empty
             media = _response_class_media(response_class)
 
@@ -1109,34 +1129,26 @@ class SchemaGenerator:
                     headers={"Location": OpenAPIHeader(schema=Schema(type="string"))},
                 )
             elif media is not None:
-                media_type, body_schema = media
+                media_type, body_type = media
                 if has_type:
-                    body_schema = self._type_to_schema(response_type, register_component=True)
-                responses[str(default_status)] = OpenAPIResponse(
-                    description="Successful response",
-                    content={media_type: OpenAPIMediaType(schema=body_schema)},
+                    body_type = response_type
+                responses[str(default_status)] = self._typed_response(
+                    "Successful response", body_type, media_type=media_type
                 )
             elif has_type:
-                schema = self._type_to_schema(response_type, register_component=True)
-
-                responses[str(default_status)] = OpenAPIResponse(
-                    description="Successful response",
-                    content={
-                        "application/json": OpenAPIMediaType(
-                            schema=schema,
-                            examples=_build_union_examples(response_type),
-                        ),
-                    },
+                media_type, body_type = body_annotation_media(response_type)
+                responses[str(default_status)] = self._typed_response(
+                    "Successful response", body_type, media_type=media_type
                 )
             else:
-                # Opaque JSON: nothing to type. Recorded for strict mode.
-                self._opaque_operations.append(f"{method} {path}")
-                responses[str(default_status)] = OpenAPIResponse(
-                    description="Successful response",
-                    content={
-                        "application/json": OpenAPIMediaType(schema=Schema(type="object")),
-                    },
-                )
+                declared = declared_responses.get(str(default_status))
+                if declared is None or (declared.schema is None and declared.media_type == "application/json"):
+                    # Nothing types this success response. Recorded for strict mode.
+                    self._opaque_operations.append(f"{method} {path}")
+                responses[str(default_status)] = OpenAPIResponse(description="Successful response")
+
+        for status, spec in declared_responses.items():
+            responses[status] = self._declared_response(status, spec)
 
         # Add common error responses if enabled in config
         if self.config.include_error_responses:

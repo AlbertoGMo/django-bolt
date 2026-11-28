@@ -1,7 +1,7 @@
-"""Response validation of a handler result against its response type.
+"""Response validation of bare handler data against its response type.
 
-Each test sends a request and checks the body. A 500 with "Response
-validation error" is the failure response; its message names the cause.
+Native response bodies are sent as-is. A 500 with "Response validation error"
+is the failure response for bare data; its message names the cause.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import msgspec
 import pytest
 
 from django_bolt import BoltAPI
+from django_bolt.concurrency import run_in_orm_executor
 from django_bolt.responses import JSONResponse, Response
 from django_bolt.serializers import Serializer, field
 from django_bolt.testing import TestClient
@@ -167,7 +168,7 @@ def client(settings):
 
     @api.get("/list/json-objects")
     async def list_json_objects() -> list[Item]:
-        return JSONResponse([Obj(id=4)])
+        return JSONResponse([{"id": 4}])
 
     @api.get("/list/none")
     async def list_none() -> list[Item]:
@@ -215,11 +216,11 @@ def client(settings):
 
     @api.get("/articles/async")
     async def articles_async() -> list[ArticleOut]:
-        return JSONResponse(Article.objects.order_by("id"))
+        return Article.objects.order_by("id")
 
     @api.get("/articles/sync")
     def articles_sync() -> list[ArticleOut]:
-        return JSONResponse(Article.objects.order_by("id"))
+        return Article.objects.order_by("id")
 
     @api.get("/camel/queryset")
     async def camel_queryset() -> list[ArticleCamel]:
@@ -231,11 +232,13 @@ def client(settings):
 
     @api.get("/camel/json-queryset")
     async def camel_json_queryset() -> list[ArticleCamel]:
-        return JSONResponse(Article.objects.order_by("id"))
+        rows = await run_in_orm_executor(list, Article.objects.order_by("id"))
+        return JSONResponse([ArticleCamel(id=row.id, is_published=row.is_published) for row in rows])
 
     @api.get("/camel/json-queryset-sync")
     def camel_json_queryset_sync() -> list[ArticleCamel]:
-        return JSONResponse(Article.objects.order_by("id"))
+        rows = Article.objects.order_by("id")
+        return JSONResponse([ArticleCamel(id=row.id, is_published=row.is_published) for row in rows])
 
     @api.get("/articles/wrong-type")
     async def articles_wrong_type() -> list[ArticleWrongType]:
@@ -317,24 +320,26 @@ def test_serializer_for_a_struct_is_dumped_then_validated(client, path, status_c
 
 
 @pytest.mark.parametrize("path", ["/json/bad", "/json/bad-sync", "/response/bad", "/response/bad-sync"])
-def test_invalid_json_or_response_content_names_the_cause(client, path):
-    message = _validation_message(client.get(path))
-    assert message == "Response validation failed for Item: Expected `int`, got `str` - at `$.id`"
+def test_native_response_content_is_sent_as_is(client, path):
+    response = client.get(path)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"id": "x"}
 
 
-def test_response_content_is_validated_and_keeps_the_headers(client):
+def test_native_response_keeps_the_headers(client):
     response = client.get("/response/ok")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"id": 1, "note": "default"}
+    assert response.json() == {"id": 1}
     assert response.headers["x-a"] == "1"
 
 
-def test_response_content_is_validated_in_a_sync_handler(client):
+def test_native_response_keeps_the_headers_in_a_sync_handler(client):
     response = client.get("/response/ok-sync")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"id": 1, "note": "default"}
+    assert response.json() == {"id": 1}
 
 
 def test_object_converts_to_an_optional_struct(client):
@@ -349,12 +354,12 @@ def test_list_of_objects_converts_to_a_renamed_struct(client):
     assert client.get("/list/renamed-objects").json() == [{"itemId": 1}, {"itemId": 2}]
 
 
-def test_json_with_a_list_of_objects_is_validated(client):
-    assert client.get("/list/json-objects").json() == [{"id": 4, "note": "default"}]
+def test_json_response_body_is_sent_as_is(client):
+    assert client.get("/list/json-objects").json() == [{"id": 4}]
 
 
-def test_none_for_a_list_is_an_empty_list(client):
-    assert client.get("/list/none").json() == []
+def test_none_in_a_native_response_is_sent_as_null(client):
+    assert client.get("/list/none").json() is None
 
 
 @pytest.mark.parametrize(
@@ -391,7 +396,7 @@ def test_other_generic_type_is_validated(client):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["/articles/async", "/articles/sync"])
-def test_queryset_in_json_loads_the_declared_fields(client, path):
+def test_queryset_loads_the_declared_fields(client, path):
     first = Article.objects.create(title="One", content="c", author="a")
     second = Article.objects.create(title="Two", content="c", author="a")
 

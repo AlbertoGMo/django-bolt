@@ -884,8 +884,11 @@ class ArticleTitleSerializer(Serializer):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-def test_a_serializer_entry_converts_model_instances(is_async):
-    """A Serializer type builds a converter even when the entry does not validate."""
+def test_a_serializer_entry_converts_bare_model_instances(is_async):
+    """A Serializer entry converts model instances returned as bare data.
+
+    A native response carries its own body. The handler serializes that body.
+    """
     api = BoltAPI()
     # 201 has its own Serializer, which keeps only the title.
     responses = {200: list[ArticleSerializer], 201: list[ArticleTitleSerializer], 404: ErrorSchema}
@@ -898,11 +901,15 @@ def test_a_serializer_entry_converts_model_instances(is_async):
 
         @api.get("/json", response_model=responses)
         async def as_json():
-            return JSONResponse([article async for article in Article.objects.all()], status_code=200)
+            articles = [article async for article in Article.objects.all()]
+            data = ArticleSerializer.dump_many(ArticleSerializer.from_models(articles))
+            return JSONResponse(data, status_code=200)
 
         @api.get("/json-created", response_model=responses)
         async def as_json_created():
-            return JSONResponse([article async for article in Article.objects.all()], status_code=201)
+            articles = [article async for article in Article.objects.all()]
+            data = ArticleTitleSerializer.dump_many(ArticleTitleSerializer.from_models(articles))
+            return JSONResponse(data, status_code=201)
 
     else:
 
@@ -912,11 +919,15 @@ def test_a_serializer_entry_converts_model_instances(is_async):
 
         @api.get("/json", response_model=responses)
         def as_json():
-            return JSONResponse(list(Article.objects.all()), status_code=200)
+            articles = list(Article.objects.all())
+            data = ArticleSerializer.dump_many(ArticleSerializer.from_models(articles))
+            return JSONResponse(data, status_code=200)
 
         @api.get("/json-created", response_model=responses)
         def as_json_created():
-            return JSONResponse(list(Article.objects.all()), status_code=201)
+            articles = list(Article.objects.all())
+            data = ArticleTitleSerializer.dump_many(ArticleTitleSerializer.from_models(articles))
+            return JSONResponse(data, status_code=201)
 
     article = Article.objects.create(title="One", content="First", author="A")
     with TestClient(api) as client:

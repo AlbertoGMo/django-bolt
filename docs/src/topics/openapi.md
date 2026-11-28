@@ -62,8 +62,8 @@ client code generators cannot type. `SchemaGenerator.generate()` raises
 `OpenAPIStrictError`. The error lists all problems at the same time. These are
 the problems:
 
-- A route has the success response `{"type": "object"}`. The route has no
-  return annotation and no `response_model`.
+- A route has a successful response with no body type. The route has no return
+  annotation, `response_model`, or `responses`.
 - A component name uses the long form `module.qualname`. This occurs when two
   types have the same short name.
 - The `error_formatter` of the API has no `error_schema`, and a route has a 422
@@ -131,6 +131,79 @@ async def get_user(user_id: int):
 ```
 
 The schema is automatically generated from the `msgspec.Struct`.
+
+### Return annotations and media types
+
+A return annotation also documents the success response.
+Bolt uses the wire type of the annotation, not the class name.
+
+```python
+from django_bolt import HTMLResponse, PlainTextResponse
+from django_bolt.shortcuts import render
+
+@api.get("/page")
+async def page(request) -> HTMLResponse:
+    return render(request, "myapp/page.html")
+
+@api.get("/text")
+async def text() -> str:
+    return "Hello"
+
+@api.get("/blob")
+async def blob() -> bytes:
+    return b"binary"
+```
+
+`HTMLResponse` gives `200 text/html` with a string body.
+`PlainTextResponse` and `str` give `200 text/plain` with a string body.
+`bytes` gives `200 application/octet-stream` with a binary string body.
+A data type, such as a `msgspec.Struct`, gives `200 application/json`.
+An unannotated handler gives a successful response with no body schema.
+Bolt does not write `HTMLResponse` or another class name into the document.
+
+A `BoltResponse` annotation is transport information.
+It does not add response validation.
+A native response is never validated, also at the default status.
+See [Response validation](responses.md#response-validation).
+
+### Extra responses with `responses=`
+
+Use `responses=` to document responses that the handler sends itself.
+Use a schema type for a JSON body.
+Use `ResponseSpec(schema=..., media_type=...)` for another media type.
+Use `ResponseSpec(description=...)` for a response with no body, such as a redirect.
+
+```python
+import msgspec
+
+from django_bolt import JSONResponse, PlainTextResponse, RedirectResponse
+from django_bolt.openapi import ResponseSpec
+
+class Item(msgspec.Struct):
+    name: str
+
+class ErrorOut(msgspec.Struct):
+    detail: str
+
+@api.get("/items/{item_id}", validate_response=True, responses={
+    302: ResponseSpec(description="Redirect to the canonical item"),
+    404: ErrorOut,
+    409: ResponseSpec(schema=str, media_type="text/plain", description="Conflict"),
+})
+async def get_item(item_id: int) -> Item:
+    if item_id == 0:
+        return JSONResponse({"detail": "missing"}, status_code=404)
+    if item_id == 1:
+        return PlainTextResponse("conflict", status_code=409)
+    if item_id == 2:
+        return RedirectResponse("/items/3", status_code=302)
+    return Item(name="ok")
+```
+
+A response class, such as `HTMLResponse`, sets its media type.
+`responses=` only changes the OpenAPI document.
+It does not add runtime validation.
+`responses=` on a decorator overrides a generated entry for the same status.
 
 ### Per-status-code response schemas
 
@@ -436,7 +509,7 @@ The generated OpenAPI spec follows the OpenAPI 3.1.0 specification and includes:
 - Path parameters with types
 - Query parameters with defaults
 - Request body schemas from `msgspec.Struct`
-- Response schemas from `response_model`
+- Response schemas from return annotations, `response_model`, and `responses=`
 - Authentication requirements from `auth=` and `guards=`
 - Tag grouping
 - Operation summaries and descriptions
