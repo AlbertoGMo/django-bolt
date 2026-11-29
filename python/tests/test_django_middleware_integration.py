@@ -55,7 +55,13 @@ from django_bolt.responses import (
     Response,
     StreamingResponse,
 )
+from django_bolt.shortcuts import render
 from django_bolt.testing import TestClient
+
+try:
+    from django.utils.csp import CSP
+except ImportError:  # Django 5.2 has no CSP support.
+    CSP = None
 
 
 # Define at module level to avoid issues with `from __future__ import annotations`
@@ -1691,6 +1697,48 @@ class TestCSRFMiddleware:
             post_response = client.post("/submit", data={"csrfmiddlewaretoken": form_token})
             assert post_response.status_code == 200
             assert post_response.json() == {"status": "submitted"}
+
+
+@pytest.mark.skipif(CSP is None, reason="Django 5.2 has no CSP middleware")
+class TestContentSecurityPolicyMiddleware:
+    def test_csp_nonce_reaches_templates(self, settings):
+        """The CSP context processor must see the nonce set by Django middleware."""
+        settings.SECURE_CSP = {
+            "default-src": [CSP.SELF],
+            "script-src": [CSP.SELF, CSP.NONCE],
+        }
+        settings.TEMPLATES = [
+            {
+                "BACKEND": "django.template.backends.django.DjangoTemplates",
+                "DIRS": [],
+                "APP_DIRS": False,
+                "OPTIONS": {
+                    "context_processors": ["django.template.context_processors.csp"],
+                    "loaders": [
+                        (
+                            "django.template.loaders.locmem.Loader",
+                            {"csp_nonce.html": '<script nonce="{{ csp_nonce }}">window.x = 1;</script>'},
+                        )
+                    ],
+                },
+            }
+        ]
+
+        api = BoltAPI(django_middleware=["django.middleware.csp.ContentSecurityPolicyMiddleware"])
+
+        @api.get("/csp-nonce")
+        async def csp_nonce_route(request):
+            return render(request, "csp_nonce.html")
+
+        with TestClient(api) as client:
+            response = client.get("/csp-nonce")
+
+        csp = response.headers.get("content-security-policy", "")
+        body_match = re.search(r'nonce="([^"]+)"', response.text)
+        header_match = re.search(r"'nonce-([^']+)'", csp)
+        assert body_match is not None
+        assert header_match is not None
+        assert body_match.group(1) == header_match.group(1)
 
 
 # =============================================================================

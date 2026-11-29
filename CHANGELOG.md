@@ -123,6 +123,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - **Unannotated handlers no longer show `application/json` with an object schema** - The OpenAPI document now shows a successful response with no body schema. Strict mode still reports the route. A return annotation, `response_model`, or `responses=` gives the response a type.
+- **Django CSP nonces reach templates again** - `ContentSecurityPolicyMiddleware` sets `_csp_nonce` on the Django request. Bolt dropped the attribute, so the `csp` context processor gave no nonce. Templates showed `nonce="None"`, and the header did not match. Bolt now forwards `_csp_nonce` to the request state. The template and the header use the same nonce.
 
 ### Security
 
