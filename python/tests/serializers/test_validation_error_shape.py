@@ -45,7 +45,7 @@ class RegisterRequest(Serializer):
         return v
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client():
     api = BoltAPI()
 

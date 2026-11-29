@@ -14,6 +14,7 @@ import pytest
 
 from .apps import app_module
 from .apps.rate_limit_client_ip import BURST
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
@@ -174,55 +175,64 @@ def test_the_ipv6_prefix_setting_sets_the_network(make_server_project):
     assert other.status_code == 200, other.text
 
 
-def test_remote_addr_follows_the_forwarding_rules(make_server_project):
+@pytest.fixture(scope="module")
+def trusted_proxy_client_ip_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("trusted_proxy_client_ip_server"),
+        api_module=APP,
+        settings_extra=TRUST_LOOPBACK,
+    )
+    with project.start() as server:
+        yield server
+
+
+def test_remote_addr_follows_the_forwarding_rules(trusted_proxy_client_ip_server):
     """Django code and the limiter must agree on the canonical client IP."""
-    project = make_server_project(api_module=APP, settings_extra=TRUST_LOOPBACK)
+    server = trusted_proxy_client_ip_server
 
-    with project.start() as server:
-        # Rule 3: rightmost entry that is not a trusted proxy.
-        assert _remote_addr(server, {"X-Forwarded-For": CALLER}) == CALLER
-        assert _remote_addr(server, {"X-Forwarded-For": f"{OTHER_CALLER}, {CALLER}, 127.0.0.7"}) == CALLER
+    # Rule 3: rightmost entry that is not a trusted proxy.
+    assert _remote_addr(server, {"X-Forwarded-For": CALLER}) == CALLER
+    assert _remote_addr(server, {"X-Forwarded-For": f"{OTHER_CALLER}, {CALLER}, 127.0.0.7"}) == CALLER
 
-        # Rule 4: every entry is trusted, so the leftmost is the client.
-        assert _remote_addr(server, {"X-Forwarded-For": "127.0.0.55, 127.0.0.7"}) == "127.0.0.55"
+    # Rule 4: every entry is trusted, so the leftmost is the client.
+    assert _remote_addr(server, {"X-Forwarded-For": "127.0.0.55, 127.0.0.7"}) == "127.0.0.55"
 
-        # Rule 5: X-Real-IP is used when X-Forwarded-For is absent, not as a
-        # second opinion when it is present.
-        assert _remote_addr(server, {"X-Real-IP": CALLER}) == CALLER
-        assert _remote_addr(server, {"X-Forwarded-For": CALLER, "X-Real-IP": OTHER_CALLER}) == CALLER
-        assert _remote_addr(server, {"X-Real-IP": "attacker-chosen-bucket"}) == PEER
+    # Rule 5: X-Real-IP is used when X-Forwarded-For is absent, not as a
+    # second opinion when it is present.
+    assert _remote_addr(server, {"X-Real-IP": CALLER}) == CALLER
+    assert _remote_addr(server, {"X-Forwarded-For": CALLER, "X-Real-IP": OTHER_CALLER}) == CALLER
+    assert _remote_addr(server, {"X-Real-IP": "attacker-chosen-bucket"}) == PEER
 
-        # Rule 6: a malformed hop never exposes an entry farther left.
-        assert _remote_addr(server, {"X-Forwarded-For": f"{OTHER_CALLER}, not-an-ip, 127.0.0.1"}) == PEER
-        assert _remote_addr(server, {"X-Forwarded-For": "not-an-ip"}) == PEER
-        assert _remote_addr(server, {"X-Forwarded-For": ""}) == PEER
-        assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER},,127.0.0.1"}) == PEER
+    # Rule 6: a malformed hop never exposes an entry farther left.
+    assert _remote_addr(server, {"X-Forwarded-For": f"{OTHER_CALLER}, not-an-ip, 127.0.0.1"}) == PEER
+    assert _remote_addr(server, {"X-Forwarded-For": "not-an-ip"}) == PEER
+    assert _remote_addr(server, {"X-Forwarded-For": ""}) == PEER
+    assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER},,127.0.0.1"}) == PEER
 
-        # Proxy output with a port is accepted for both families.
-        assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER}:54321"}) == CALLER
-        assert _remote_addr(server, {"X-Forwarded-For": f"[{CALLER_V6}]:443"}) == CALLER_V6
-        assert _remote_addr(server, {"X-Forwarded-For": CALLER_V6}) == CALLER_V6
+    # Proxy output with a port is accepted for both families.
+    assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER}:54321"}) == CALLER
+    assert _remote_addr(server, {"X-Forwarded-For": f"[{CALLER_V6}]:443"}) == CALLER_V6
+    assert _remote_addr(server, {"X-Forwarded-For": CALLER_V6}) == CALLER_V6
 
-        # An IPv4-mapped IPv6 entry normalizes to IPv4.
-        assert _remote_addr(server, {"X-Forwarded-For": f"::ffff:{CALLER}"}) == CALLER
+    # An IPv4-mapped IPv6 entry normalizes to IPv4.
+    assert _remote_addr(server, {"X-Forwarded-For": f"::ffff:{CALLER}"}) == CALLER
 
-        # Whitespace around a comma does not matter.
-        assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER}  ,  127.0.0.9"}) == CALLER
+    # Whitespace around a comma does not matter.
+    assert _remote_addr(server, {"X-Forwarded-For": f"{CALLER}  ,  127.0.0.9"}) == CALLER
 
 
-def test_a_mounted_app_gets_the_same_client_as_bolt_routes(make_server_project):
+def test_a_mounted_app_gets_the_same_client_as_bolt_routes(trusted_proxy_client_ip_server):
     """``scope["client"]`` of a mount follows the rules of ``REMOTE_ADDR``."""
-    project = make_server_project(api_module=APP, settings_extra=TRUST_LOOPBACK)
+    server = trusted_proxy_client_ip_server
 
-    with project.start() as server:
-        for headers in [
-            {"X-Forwarded-For": CALLER},
-            # The rightmost untrusted entry, not the leftmost one the client wrote.
-            {"X-Forwarded-For": f"{OTHER_CALLER}, {CALLER}, 127.0.0.7"},
-            {"X-Real-IP": CALLER},
-            {"X-Forwarded-For": f"{OTHER_CALLER}, not-an-ip, 127.0.0.1"},
-        ]:
-            assert _mounted_client(server, headers) == _remote_addr(server, headers), headers
+    for headers in [
+        {"X-Forwarded-For": CALLER},
+        # The rightmost untrusted entry, not the leftmost one the client wrote.
+        {"X-Forwarded-For": f"{OTHER_CALLER}, {CALLER}, 127.0.0.7"},
+        {"X-Real-IP": CALLER},
+        {"X-Forwarded-For": f"{OTHER_CALLER}, not-an-ip, 127.0.0.1"},
+    ]:
+        assert _mounted_client(server, headers) == _remote_addr(server, headers), headers
 
 
 def test_duplicate_forwarded_for_headers_are_read_in_wire_order(make_server_project):

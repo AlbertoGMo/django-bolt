@@ -18,8 +18,19 @@ import pytest
 
 from .apps import app_module, app_source
 from .apps.jwt_rs256_provider import PRIVATE_KEY_PEM
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
+
+
+@pytest.fixture(scope="module")
+def jwt_rs256_provider_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("jwt_rs256_provider"),
+        api_module=app_module("jwt_rs256_provider"),
+    )
+    with project.start() as server:
+        yield server
 
 
 def make_token(sub: str, *, headers=None, exp_offset: int = 3600) -> str:
@@ -32,38 +43,32 @@ def make_token(sub: str, *, headers=None, exp_offset: int = 3600) -> str:
     )
 
 
-def test_rs256_over_real_server(make_server_project):
+def test_rs256_over_real_server(jwt_rs256_provider_server):
     """A valid RS256 token authenticates against a server configured with
     only the PEM public key; missing and tampered tokens are rejected."""
-    project = make_server_project(api_module=app_module("jwt_rs256_provider"))
+    token = make_token("provider-user")
+    ok = jwt_rs256_provider_server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["user_id"] == "provider-user"
 
-    with project.start() as server:
-        token = make_token("provider-user")
-        ok = server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
-        assert ok.status_code == 200, ok.text
-        assert ok.json()["user_id"] == "provider-user"
+    missing = jwt_rs256_provider_server.get("/whoami")
+    assert missing.status_code == 401, missing.text
+    # RFC 6750: 401 carries a Bearer challenge.
+    assert missing.headers.get("www-authenticate") == "Bearer"
 
-        missing = server.get("/whoami")
-        assert missing.status_code == 401, missing.text
-        # RFC 6750: 401 carries a Bearer challenge.
-        assert missing.headers.get("www-authenticate") == "Bearer"
-
-        header, payload, signature = token.split(".")
-        tampered = f"{header}.{payload}.{signature[:-2]}" + ("AA" if not signature.endswith("AA") else "BB")
-        bad = server.get("/whoami", headers={"Authorization": f"Bearer {tampered}"})
-        assert bad.status_code == 401, bad.text
+    header, payload, signature = token.split(".")
+    tampered = f"{header}.{payload}.{signature[:-2]}" + ("AA" if not signature.endswith("AA") else "BB")
+    bad = jwt_rs256_provider_server.get("/whoami", headers={"Authorization": f"Bearer {tampered}"})
+    assert bad.status_code == 401, bad.text
 
 
-def test_rs256_non_string_header_extra_over_real_server(make_server_project):
+def test_rs256_non_string_header_extra_over_real_server(jwt_rs256_provider_server):
     """The Clerk repro end to end: a numeric JOSE header parameter must not
     break verification of an otherwise valid RS256 token."""
-    project = make_server_project(api_module=app_module("jwt_rs256_provider"))
-
-    with project.start() as server:
-        token = make_token("provider-user", headers={"oiat": 1784025590})
-        ok = server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
-        assert ok.status_code == 200, ok.text
-        assert ok.json()["user_id"] == "provider-user"
+    token = make_token("provider-user", headers={"oiat": 1784025590})
+    ok = jwt_rs256_provider_server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["user_id"] == "provider-user"
 
 
 def test_invalid_public_key_aborts_startup(make_server_project):

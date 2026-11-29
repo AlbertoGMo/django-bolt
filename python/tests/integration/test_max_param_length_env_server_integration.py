@@ -3,39 +3,51 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
-from .helpers import ServerProject
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
-def _make_project(make_server_project) -> ServerProject:
-    """Project exposing every parameter surface the limit is enforced on:
-    HTTP path, HTTP query, urlencoded form and multipart form."""
-    return make_server_project(api_module=app_module("param_length_echo"))
+@pytest.fixture(scope="module")
+def default_param_length_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("default_param_length_server"),
+        api_module=app_module("param_length_echo"),
+    )
+    with project.start() as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def raised_param_length_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("raised_param_length_server"),
+        api_module=app_module("param_length_echo"),
+    )
+    with project.start(env={"DJANGO_BOLT_MAX_PARAM_LENGTH": "16384"}) as server:
+        yield server
 
 
 # --- Path parameters ---
 
 
-def test_runbolt_uses_default_max_param_length_without_env(make_server_project):
-    project = _make_project(make_server_project)
+def test_runbolt_uses_default_max_param_length_without_env(default_param_length_server):
+    server = default_param_length_server
 
     too_long = "a" * 8193
-    with project.start() as server:
-        response = server.get(f"/echo/{too_long}")
+    response = server.get(f"/echo/{too_long}")
 
     assert response.status_code == 422
     assert "max 8192 bytes" in response.text
 
 
-def test_runbolt_honors_django_bolt_max_param_length_env(make_server_project):
-    project = _make_project(make_server_project)
+def test_runbolt_honors_django_bolt_max_param_length_env(raised_param_length_server):
+    server = raised_param_length_server
 
     accepted = "a" * 10000
     rejected = "a" * 16385
-    with project.start(env={"DJANGO_BOLT_MAX_PARAM_LENGTH": "16384"}) as server:
-        accepted_response = server.get(f"/echo/{accepted}")
-        rejected_response = server.get(f"/echo/{rejected}")
+    accepted_response = server.get(f"/echo/{accepted}")
+    rejected_response = server.get(f"/echo/{rejected}")
 
     assert accepted_response.status_code == 200
     assert accepted_response.json() == {"length": len(accepted)}
@@ -46,16 +58,15 @@ def test_runbolt_honors_django_bolt_max_param_length_env(make_server_project):
 # --- Query params + form fields (default limit) ---
 
 
-def test_default_limit_rejects_oversized_query_and_form(make_server_project):
+def test_default_limit_rejects_oversized_query_and_form(default_param_length_server):
     """The default 8192-byte limit is enforced on query params and both form
     encodings, not just path params."""
-    project = _make_project(make_server_project)
+    server = default_param_length_server
 
     too_long = "a" * 8193
-    with project.start() as server:
-        query = server.get(f"/echo-query?value={too_long}")
-        urlencoded = server.request("POST", "/echo-form", data={"value": too_long})
-        multipart = server.request("POST", "/echo-form", files={"value": (None, too_long)})
+    query = server.get(f"/echo-query?value={too_long}")
+    urlencoded = server.request("POST", "/echo-form", data={"value": too_long})
+    multipart = server.request("POST", "/echo-form", files={"value": (None, too_long)})
 
     assert query.status_code == 422, query.text
     assert "max 8192 bytes" in query.text
@@ -68,22 +79,21 @@ def test_default_limit_rejects_oversized_query_and_form(make_server_project):
 # --- Query params + form fields (env override) ---
 
 
-def test_env_override_applies_to_query_and_form(make_server_project):
+def test_env_override_applies_to_query_and_form(raised_param_length_server):
     """The configured limit flows through to query params and both form encodings:
     values under the raised limit are accepted, values above it are rejected."""
-    project = _make_project(make_server_project)
+    server = raised_param_length_server
 
     accepted = "a" * 10000  # over default 8192, under configured 16384
     rejected = "a" * 16385  # over configured 16384
-    with project.start(env={"DJANGO_BOLT_MAX_PARAM_LENGTH": "16384"}) as server:
-        query_ok = server.get(f"/echo-query?value={accepted}")
-        query_bad = server.get(f"/echo-query?value={rejected}")
+    query_ok = server.get(f"/echo-query?value={accepted}")
+    query_bad = server.get(f"/echo-query?value={rejected}")
 
-        urlencoded_ok = server.request("POST", "/echo-form", data={"value": accepted})
-        urlencoded_bad = server.request("POST", "/echo-form", data={"value": rejected})
+    urlencoded_ok = server.request("POST", "/echo-form", data={"value": accepted})
+    urlencoded_bad = server.request("POST", "/echo-form", data={"value": rejected})
 
-        multipart_ok = server.request("POST", "/echo-form", files={"value": (None, accepted)})
-        multipart_bad = server.request("POST", "/echo-form", files={"value": (None, rejected)})
+    multipart_ok = server.request("POST", "/echo-form", files={"value": (None, accepted)})
+    multipart_bad = server.request("POST", "/echo-form", files={"value": (None, rejected)})
 
     assert query_ok.status_code == 200, query_ok.text
     assert query_ok.json() == {"length": len(accepted)}

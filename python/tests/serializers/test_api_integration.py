@@ -369,25 +369,25 @@ def get_post_and_validate(post_id: int):
 # ============================================================================
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_1():
     """TestClient for API 1: Simple nested ForeignKey."""
     return TestClient(api_1_nested_fk)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_2():
     """TestClient for API 2: Many-to-many nested relationships."""
     return TestClient(api_2_nested_m2m)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_3():
     """TestClient for API 3: Deeply nested structures."""
     return TestClient(api_3_deeply_nested)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_4():
     """TestClient for API 4: Mixed nested with validation."""
     return TestClient(api_4_mixed_validation)
@@ -843,7 +843,7 @@ async def signup(data: UserSignupSerializer):
     return UserSerializer.from_model(user)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_5():
     """TestClient for API 5: User authentication."""
     return TestClient(api_5_user_auth)
@@ -1236,7 +1236,7 @@ async def get_author_admin(author_id: int):
     return AdvancedAuthorSerializer.use("admin").dump(serializer)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client_api_6():
     """TestClient for API 6: Advanced serializer features."""
     return TestClient(api_6_advanced)

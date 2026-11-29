@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import msgspec
+import pytest
 
 from django_bolt import BoltAPI
 from django_bolt.exceptions import HTTPException, NotFound
@@ -32,25 +33,28 @@ async def start_plan(request, pk: int) -> PlanRead:
     return PlanRead(id=pk)
 
 
-def test_body_is_encoded_as_is():
+@pytest.fixture(scope="module")
+def client():
     with TestClient(api) as client:
-        r = client.post("/plans/0/start")
+        yield client
+
+
+def test_body_is_encoded_as_is(client):
+    r = client.post("/plans/0/start")
     assert r.status_code == 400
     assert r.json() == {"error": "not healthy", "code": 1}
     assert r.headers["x-reason"] == "health"
     assert r.headers["content-type"].startswith("application/json")
 
 
-def test_subclass_carries_body():
-    with TestClient(api) as client:
-        r = client.post("/plans/1/start")
+def test_subclass_carries_body(client):
+    r = client.post("/plans/1/start")
     assert r.status_code == 404
     assert r.json() == {"error": "missing", "code": 7}
 
 
-def test_no_body_keeps_detail_envelope():
-    with TestClient(api) as client:
-        r = client.post("/plans/2/start")
+def test_no_body_keeps_detail_envelope(client):
+    r = client.post("/plans/2/start")
     assert r.status_code == 400
     assert r.json() == {"detail": "plain"}
 

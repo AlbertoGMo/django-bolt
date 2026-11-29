@@ -186,7 +186,7 @@ def api():
     return api
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client(api):
     """Test client for making HTTP requests."""
     with TestClient(api) as client:

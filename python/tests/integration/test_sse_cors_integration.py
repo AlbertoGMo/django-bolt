@@ -6,15 +6,24 @@ import httpx
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
-def test_async_sse_has_cors_headers(make_server_project):
-    project = make_server_project(api_module=app_module("sse_cors"))
-
+@pytest.fixture(scope="module")
+def sse_cors_server(tmp_path_factory):
+    """Share one stateless runbolt server across these checks."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("sse_cors_server"),
+        api_module=app_module("sse_cors"),
+    )
     with project.start() as server:
-        response = server.get("/sse-cors-async", headers={"Origin": "https://example.com"})
+        yield server
+
+
+def test_async_sse_has_cors_headers(sse_cors_server):
+    response = sse_cors_server.get("/sse-cors-async", headers={"Origin": "https://example.com"})
 
     assert response.status_code == 200
     assert "text/event-stream" in response.headers.get("content-type", "")
@@ -26,43 +35,32 @@ def test_async_sse_has_cors_headers(make_server_project):
     assert "data: message-2" in response.text
 
 
-def test_sync_sse_has_cors_headers(make_server_project):
-    project = make_server_project(api_module=app_module("sse_cors"))
-
-    with project.start() as server:
-        response = server.get("/sse-cors-sync", headers={"Origin": "https://sync-app.com"})
+def test_sync_sse_has_cors_headers(sse_cors_server):
+    response = sse_cors_server.get("/sse-cors-sync", headers={"Origin": "https://sync-app.com"})
 
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == "https://sync-app.com"
 
 
-def test_sse_cors_credentials(make_server_project):
-    project = make_server_project(api_module=app_module("sse_cors"))
-
-    with project.start() as server:
-        response = server.get("/sse-cors-credentials", headers={"Origin": "https://secure.com"})
+def test_sse_cors_credentials(sse_cors_server):
+    response = sse_cors_server.get("/sse-cors-credentials", headers={"Origin": "https://secure.com"})
 
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == "https://secure.com"
     assert response.headers.get("access-control-allow-credentials") == "true"
 
 
-def test_sse_without_cors_decorator_has_no_headers(make_server_project):
-    project = make_server_project(api_module=app_module("sse_cors"))
-
-    with project.start() as server:
-        response = server.get("/sse-no-cors", headers={"Origin": "https://example.com"})
+def test_sse_without_cors_decorator_has_no_headers(sse_cors_server):
+    response = sse_cors_server.get("/sse-no-cors", headers={"Origin": "https://example.com"})
 
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") is None
 
 
-def test_sse_streams_in_real_time(make_server_project):
-    project = make_server_project(api_module=app_module("sse_cors"))
-
-    with project.start() as server, httpx.Client(timeout=10, headers={"Accept-Encoding": "identity"}) as client:
+def test_sse_streams_in_real_time(sse_cors_server):
+    with httpx.Client(timeout=10, headers={"Accept-Encoding": "identity"}) as client:
         timestamps: list[float] = []
-        with client.stream("GET", server.url("/sse-timing")) as response:
+        with client.stream("GET", sse_cors_server.url("/sse-timing")) as response:
             assert response.status_code == 200
             assert "text/event-stream" in response.headers.get("content-type", "")
             buffer = bytearray()

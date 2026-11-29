@@ -20,15 +20,25 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
-def test_default_on_brotli_sse_end_to_end(make_server_project):
+@pytest.fixture(scope="module")
+def streaming_compression_server(tmp_path_factory):
+    """Share one stateless runbolt server across these checks."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("streaming_compression_server"),
+        api_module=app_module("streaming_compression"),
+    )
+    with project.start() as server:
+        yield server
+
+
+def test_default_on_brotli_sse_end_to_end(streaming_compression_server):
     """Bare `EventSourceResponse(gen())` with default `BoltAPI()` → brotli SSE."""
-    project = make_server_project(api_module=app_module("streaming_compression"))
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/events", headers={"Accept-Encoding": "br"})
+    resp = streaming_compression_server.get("/events", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "br"
@@ -40,11 +50,9 @@ def test_default_on_brotli_sse_end_to_end(make_server_project):
         )
 
 
-def test_default_on_gzip_fallback_sse(make_server_project):
+def test_default_on_gzip_fallback_sse(streaming_compression_server):
     """Client only accepts gzip → server falls back to gzip per-chunk."""
-    project = make_server_project(api_module=app_module("streaming_compression"))
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/events", headers={"Accept-Encoding": "gzip"})
+    resp = streaming_compression_server.get("/events", headers={"Accept-Encoding": "gzip"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "gzip"
@@ -54,11 +62,9 @@ def test_default_on_gzip_fallback_sse(make_server_project):
         assert f'data: {{"i": {i}}}\n\n'.encode() in decoded or f'data: {{"i":{i}}}\n\n'.encode() in decoded
 
 
-def test_no_compress_decorator_opts_out(make_server_project):
+def test_no_compress_decorator_opts_out(streaming_compression_server):
     """`@no_compress` on a streaming handler skips wire compression."""
-    project = make_server_project(api_module=app_module("streaming_compression"))
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/events/raw", headers={"Accept-Encoding": "br"})
+    resp = streaming_compression_server.get("/events/raw", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     ce = resp.headers.get("content-encoding", "").lower()
@@ -66,11 +72,9 @@ def test_no_compress_decorator_opts_out(make_server_project):
     assert ce in ("", "identity")
 
 
-def test_generic_streaming_response_auto_compresses(make_server_project):
+def test_generic_streaming_response_auto_compresses(streaming_compression_server):
     """Default-on applies to generic `StreamingResponse`, not just SSE."""
-    project = make_server_project(api_module=app_module("streaming_compression"))
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/text", headers={"Accept-Encoding": "br"})
+    resp = streaming_compression_server.get("/text", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "br"
