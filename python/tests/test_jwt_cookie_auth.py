@@ -47,28 +47,34 @@ def cookie_api():
     return api
 
 
+@pytest.fixture(scope="module")
+def cookie_client(cookie_api):
+    with TestClient(cookie_api) as client:
+        yield client
+
+
 class TestJWTCookieAuth:
     """Cookie-based JWT extraction, validated in Rust."""
 
-    def test_valid_token_in_cookie(self, cookie_api):
+    def test_valid_token_in_cookie(self, cookie_client):
         token = create_token(user_id="cookie-user")
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Cookie": f"access_token={token}"})
-            assert response.status_code == 200
-            assert response.json()["user_id"] == "cookie-user"
+        client = cookie_client
+        response = client.get("/whoami", headers={"Cookie": f"access_token={token}"})
+        assert response.status_code == 200
+        assert response.json()["user_id"] == "cookie-user"
 
-    def test_valid_token_in_cookie_among_others(self, cookie_api):
+    def test_valid_token_in_cookie_among_others(self, cookie_client):
         token = create_token(user_id="cookie-user")
-        with TestClient(cookie_api) as client:
-            response = client.get(
-                "/whoami",
-                headers={"Cookie": f"csrftoken=abc; access_token={token}; theme=dark"},
-            )
-            assert response.status_code == 200
-            assert response.json()["user_id"] == "cookie-user"
+        client = cookie_client
+        response = client.get(
+            "/whoami",
+            headers={"Cookie": f"csrftoken=abc; access_token={token}; theme=dark"},
+        )
+        assert response.status_code == 200
+        assert response.json()["user_id"] == "cookie-user"
 
     @pytest.mark.parametrize("site_token_first", [True, False], ids=["site-first", "other-first"])
-    def test_repeated_token_cookie_rejected(self, cookie_api, site_token_first):
+    def test_repeated_token_cookie_rejected(self, cookie_client, site_token_first):
         """A sibling subdomain can add a second access_token cookie.
 
         The order of the two in the header does not show which one the site
@@ -77,53 +83,53 @@ class TestJWTCookieAuth:
         tokens = [create_token(user_id="site-user"), create_token(user_id="other-user")]
         if not site_token_first:
             tokens.reverse()
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Cookie": f"access_token={tokens[0]}; access_token={tokens[1]}"})
-            assert response.status_code == 401
+        client = cookie_client
+        response = client.get("/whoami", headers={"Cookie": f"access_token={tokens[0]}; access_token={tokens[1]}"})
+        assert response.status_code == 401
 
-    def test_missing_token_rejected(self, cookie_api):
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami")
-            assert response.status_code == 401
+    def test_missing_token_rejected(self, cookie_client):
+        client = cookie_client
+        response = client.get("/whoami")
+        assert response.status_code == 401
 
-    def test_wrong_cookie_name_rejected(self, cookie_api):
+    def test_wrong_cookie_name_rejected(self, cookie_client):
         token = create_token()
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Cookie": f"session={token}"})
-            assert response.status_code == 401
+        client = cookie_client
+        response = client.get("/whoami", headers={"Cookie": f"session={token}"})
+        assert response.status_code == 401
 
-    def test_invalid_token_in_cookie_rejected(self, cookie_api):
+    def test_invalid_token_in_cookie_rejected(self, cookie_client):
         bad = jwt.encode({"sub": "x", "exp": int(time.time()) + 3600}, "wrong-secret", algorithm="HS256")
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Cookie": f"access_token={bad}"})
-            assert response.status_code == 401
+        client = cookie_client
+        response = client.get("/whoami", headers={"Cookie": f"access_token={bad}"})
+        assert response.status_code == 401
 
-    def test_expired_token_in_cookie_rejected(self, cookie_api):
+    def test_expired_token_in_cookie_rejected(self, cookie_client):
         expired = jwt.encode({"sub": "x", "exp": int(time.time()) - 3600}, SECRET, algorithm="HS256")
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Cookie": f"access_token={expired}"})
-            assert response.status_code == 401
+        client = cookie_client
+        response = client.get("/whoami", headers={"Cookie": f"access_token={expired}"})
+        assert response.status_code == 401
 
-    def test_authorization_header_ignored_in_cookie_mode(self, cookie_api):
+    def test_authorization_header_ignored_in_cookie_mode(self, cookie_client):
         """With cookie mode on, the Authorization header is NOT a fallback."""
         token = create_token(user_id="header-user")
-        with TestClient(cookie_api) as client:
-            response = client.get("/whoami", headers={"Authorization": f"Bearer {token}"})
-            assert response.status_code == 401
+        client = cookie_client
+        response = client.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 401
 
-    def test_cookie_is_sole_source(self, cookie_api):
+    def test_cookie_is_sole_source(self, cookie_client):
         cookie_token = create_token(user_id="from-cookie")
         header_token = create_token(user_id="from-header")
-        with TestClient(cookie_api) as client:
-            response = client.get(
-                "/whoami",
-                headers={
-                    "Cookie": f"access_token={cookie_token}",
-                    "Authorization": f"Bearer {header_token}",
-                },
-            )
-            assert response.status_code == 200
-            assert response.json()["user_id"] == "from-cookie"
+        client = cookie_client
+        response = client.get(
+            "/whoami",
+            headers={
+                "Cookie": f"access_token={cookie_token}",
+                "Authorization": f"Bearer {header_token}",
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["user_id"] == "from-cookie"
 
     def test_dual_backends_serve_cookie_and_header(self):
         """Cookie backend + header backend on one route: each source works."""

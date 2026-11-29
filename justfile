@@ -114,6 +114,11 @@ run-dev:
 test-py:
     uv run pytest python/tests -s -vv -n auto
 
+# Run the fast local Python tests. Exclude real servers, artifacts, and external services.
+# The full suite stays in `just test-py`.
+test-py-fast:
+    uv run --no-sync pytest python/tests -m "not server_integration and not artifact_smoke and not postgres and not redis" -q -n auto --durations=30
+
 # Check and test the example project in python/example (CI runs these)
 test-example:
     cd python/example && uv run python manage.py check

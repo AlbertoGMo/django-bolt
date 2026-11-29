@@ -13,47 +13,48 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
-from .helpers import SimpleWebSocketClient, attempt_ws_upgrade
+from .helpers import SimpleWebSocketClient, attempt_ws_upgrade, create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
-def _make_ws_project(make_server_project):
-    return make_server_project(api_module=app_module("ws_param_length"))
+@pytest.fixture(scope="module")
+def ws_param_length_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("ws_param_length_server"),
+        api_module=app_module("ws_param_length"),
+    )
+    with project.start() as server:
+        yield server
 
 
-def test_websocket_oversized_path_param_rejects_upgrade(make_server_project):
+def test_websocket_oversized_path_param_rejects_upgrade(ws_param_length_server):
     """An oversized path param rejects the upgrade with 400 instead of upgrading."""
-    project = _make_ws_project(make_server_project)
+    server = ws_param_length_server
     oversized = "a" * 9000  # exceeds the default 8192-byte limit
 
-    with project.start() as server:
-        status_line, body = attempt_ws_upgrade(server.host, server.port, f"/ws/path/{oversized}")
+    status_line, body = attempt_ws_upgrade(server.host, server.port, f"/ws/path/{oversized}")
 
     assert "400" in status_line, f"Expected 400 rejection, got status={status_line!r} body={body!r}"
     assert "Parameter too long" in body, f"body={body!r}"
 
 
-def test_websocket_oversized_query_param_rejects_upgrade(make_server_project):
+def test_websocket_oversized_query_param_rejects_upgrade(ws_param_length_server):
     """An oversized query param rejects the upgrade with 400 instead of upgrading."""
-    project = _make_ws_project(make_server_project)
+    server = ws_param_length_server
     oversized = "a" * 9000
 
-    with project.start() as server:
-        status_line, body = attempt_ws_upgrade(server.host, server.port, f"/ws/plain?value={oversized}")
+    status_line, body = attempt_ws_upgrade(server.host, server.port, f"/ws/plain?value={oversized}")
 
     assert "400" in status_line, f"Expected 400 rejection, got status={status_line!r} body={body!r}"
     assert "Parameter too long" in body, f"body={body!r}"
 
 
-def test_websocket_normal_path_param_completes_handshake(make_server_project):
+def test_websocket_normal_path_param_completes_handshake(ws_param_length_server):
     """Positive control: a normal-sized path param still upgrades and runs the handler."""
-    project = _make_ws_project(make_server_project)
+    server = ws_param_length_server
 
-    with (
-        project.start() as server,
-        SimpleWebSocketClient(server.host, server.port, "/ws/path/hello") as websocket,
-    ):
+    with SimpleWebSocketClient(server.host, server.port, "/ws/path/hello") as websocket:
         assert websocket.receive_text() == "connected"
 
 
@@ -85,7 +86,7 @@ def test_websocket_honors_django_bolt_max_param_length_env(make_server_project):
     would be rejected under the default limit now completes the handshake, while a
     value over the *raised* limit is still rejected before the upgrade.
     """
-    project = _make_ws_project(make_server_project)
+    project = make_server_project(api_module=app_module("ws_param_length"))
 
     accepted = "a" * 10000  # over the default 8192, under the configured 16384
     rejected = "a" * 16385  # over the configured 16384

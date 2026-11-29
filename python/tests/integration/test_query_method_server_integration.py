@@ -13,30 +13,35 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
-def test_query_with_body_over_real_tcp(make_server_project):
-    project = make_server_project(api_module=app_module("query"))
-
+@pytest.fixture(scope="module")
+def query_method_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("query"),
+        api_module=app_module("query"),
+    )
     with project.start() as server:
-        response = server.request(
-            "QUERY",
-            "/search",
-            json={"term": "django", "limit": 7},
-        )
+        yield server
+
+
+def test_query_with_body_over_real_tcp(query_method_server):
+    response = query_method_server.request(
+        "QUERY",
+        "/search",
+        json={"term": "django", "limit": 7},
+    )
 
     assert response.status_code == 200, response.text
     assert response.json() == {"term": "django", "limit": 7}
 
 
-def test_query_body_is_validated_over_real_tcp(make_server_project):
+def test_query_body_is_validated_over_real_tcp(query_method_server):
     """A bad QUERY body must be read and rejected by the real server, not routed
     blindly. Missing the required ``term`` field returns 422."""
-    project = make_server_project(api_module=app_module("query"))
-
-    with project.start() as server:
-        response = server.request("QUERY", "/search", json={"limit": 7})
+    response = query_method_server.request("QUERY", "/search", json={"limit": 7})
 
     assert response.status_code == 422, response.text

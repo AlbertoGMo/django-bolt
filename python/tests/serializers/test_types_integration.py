@@ -291,7 +291,7 @@ async def get_user_public_v2(user_id: int):
 # =============================================================================
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client():
     """TestClient for type validation API."""
     return TestClient(api)

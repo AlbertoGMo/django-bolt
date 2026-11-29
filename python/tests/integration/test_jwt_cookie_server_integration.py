@@ -21,8 +21,19 @@ import pytest
 
 from .apps import app_module
 from .apps.jwt_cookie_user import SECRET, USERNAME
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
+
+
+@pytest.fixture(scope="module")
+def jwt_cookie_user_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("jwt_cookie_user"),
+        api_module=app_module("jwt_cookie_user"),
+    )
+    with project.start() as server:
+        yield server
 
 
 def make_token(sub: str) -> str:
@@ -30,111 +41,106 @@ def make_token(sub: str) -> str:
     return jwt.encode({"sub": sub, "iat": now, "exp": now + 3600}, SECRET, algorithm="HS256")
 
 
-def test_cookie_jwt_over_real_server(make_server_project):
+def test_cookie_jwt_over_real_server(jwt_cookie_user_server):
     """Cookie extraction against a real runbolt server.
 
     A valid token in the ``access_token`` cookie authenticates; no cookie is
     rejected; the Authorization header is NOT a fallback for a cookie-mode
     backend; and a dual backend list serves cookie and header clients alike.
     """
-    project = make_server_project(api_module=app_module("jwt_cookie_user"))
     token = make_token("cookie-user")
 
-    with project.start() as server:
-        ok = server.get("/whoami", headers={"Cookie": f"access_token={token}"})
-        assert ok.status_code == 200, ok.text
-        assert ok.json()["user_id"] == "cookie-user"
+    ok = jwt_cookie_user_server.get("/whoami", headers={"Cookie": f"access_token={token}"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["user_id"] == "cookie-user"
 
-        missing = server.get("/whoami")
-        assert missing.status_code == 401, missing.text
+    missing = jwt_cookie_user_server.get("/whoami")
+    assert missing.status_code == 401, missing.text
 
-        header_only = server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
-        assert header_only.status_code == 401, header_only.text
+    header_only = jwt_cookie_user_server.get("/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert header_only.status_code == 401, header_only.text
 
-        via_cookie = server.get("/dual", headers={"Cookie": f"access_token={token}"})
-        assert via_cookie.status_code == 200, via_cookie.text
+    via_cookie = jwt_cookie_user_server.get("/dual", headers={"Cookie": f"access_token={token}"})
+    assert via_cookie.status_code == 200, via_cookie.text
 
-        via_header = server.get("/dual", headers={"Authorization": f"Bearer {token}"})
-        assert via_header.status_code == 200, via_header.text
+    via_header = jwt_cookie_user_server.get("/dual", headers={"Authorization": f"Bearer {token}"})
+    assert via_header.status_code == 200, via_header.text
 
 
-def test_cookie_csrf_over_real_server(make_server_project):
+def test_cookie_csrf_over_real_server(jwt_cookie_user_server):
     """Cookie CSRF uses the effective request origin on the real HTTP path."""
-    project = make_server_project(api_module=app_module("jwt_cookie_user"))
     token = make_token("cookie-user")
+    cookie = {"Cookie": f"access_token={token}"}
+    http_origin = jwt_cookie_user_server.base_url
+    https_origin = f"https://{jwt_cookie_user_server.host}:{jwt_cookie_user_server.port}"
 
-    with project.start() as server:
-        cookie = {"Cookie": f"access_token={token}"}
-        http_origin = server.base_url
-        https_origin = f"https://{server.host}:{server.port}"
+    cross_site = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Sec-Fetch-Site": "cross-site"},
+    )
+    assert cross_site.status_code == 403, cross_site.text
 
-        cross_site = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Sec-Fetch-Site": "cross-site"},
-        )
-        assert cross_site.status_code == 403, cross_site.text
+    same_origin = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Sec-Fetch-Site": "same-origin"},
+    )
+    assert same_origin.status_code == 200, same_origin.text
 
-        same_origin = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Sec-Fetch-Site": "same-origin"},
-        )
-        assert same_origin.status_code == 200, same_origin.text
+    matching_origin = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Origin": http_origin},
+    )
+    assert matching_origin.status_code == 200, matching_origin.text
 
-        matching_origin = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Origin": http_origin},
-        )
-        assert matching_origin.status_code == 200, matching_origin.text
+    referer_only = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Referer": f"{http_origin}/some/page"},
+    )
+    assert referer_only.status_code == 200, referer_only.text
 
-        referer_only = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Referer": f"{http_origin}/some/page"},
-        )
-        assert referer_only.status_code == 200, referer_only.text
+    same_site = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Sec-Fetch-Site": "same-site"},
+    )
+    assert same_site.status_code == 403, same_site.text
 
-        same_site = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Sec-Fetch-Site": "same-site"},
-        )
-        assert same_site.status_code == 403, same_site.text
+    wrong_scheme = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Origin": https_origin},
+    )
+    assert wrong_scheme.status_code == 403, wrong_scheme.text
 
-        wrong_scheme = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Origin": https_origin},
-        )
-        assert wrong_scheme.status_code == 403, wrong_scheme.text
+    # The check follows X-Forwarded-Proto from any peer. It passes one
+    # origin, so a value that a client sends never makes it weaker.
+    forwarded_scheme = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={
+            **cookie,
+            "Origin": https_origin,
+            "X-Forwarded-Proto": "https",
+        },
+    )
+    assert forwarded_scheme.status_code == 200, forwarded_scheme.text
 
-        # The check follows X-Forwarded-Proto from any peer. It passes one
-        # origin, so a value that a client sends never makes it weaker.
-        forwarded_scheme = server.request(
-            "POST",
-            "/write",
-            headers={
-                **cookie,
-                "Origin": https_origin,
-                "X-Forwarded-Proto": "https",
-            },
-        )
-        assert forwarded_scheme.status_code == 200, forwarded_scheme.text
+    http_origin_on_https = jwt_cookie_user_server.request(
+        "POST",
+        "/write",
+        headers={**cookie, "Origin": http_origin, "X-Forwarded-Proto": "https"},
+    )
+    assert http_origin_on_https.status_code == 403, http_origin_on_https.text
 
-        http_origin_on_https = server.request(
-            "POST",
-            "/write",
-            headers={**cookie, "Origin": http_origin, "X-Forwarded-Proto": "https"},
-        )
-        assert http_origin_on_https.status_code == 403, http_origin_on_https.text
+    no_origin_signal = jwt_cookie_user_server.request("POST", "/write", headers=cookie)
+    assert no_origin_signal.status_code == 403, no_origin_signal.text
 
-        no_origin_signal = server.request("POST", "/write", headers=cookie)
-        assert no_origin_signal.status_code == 403, no_origin_signal.text
-
-        safe_method = server.get("/whoami", headers=cookie)
-        assert safe_method.status_code == 200, safe_method.text
+    safe_method = jwt_cookie_user_server.get("/whoami", headers=cookie)
+    assert safe_method.status_code == 200, safe_method.text
 
 
 def test_custom_get_user_over_real_server(make_server_project):

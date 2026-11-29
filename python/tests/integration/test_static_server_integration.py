@@ -2,7 +2,49 @@ from __future__ import annotations
 
 import pytest
 
+from .helpers import create_server_project
+
 pytestmark = pytest.mark.server_integration
+
+
+@pytest.fixture(scope="module")
+def default_static_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("default_static_server"),
+        installed_apps=["django.contrib.staticfiles"],
+        settings_extra="""
+        STATIC_URL = "/static/"
+        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
+        """,
+        extra_files={
+            "staticassets/test.css": "body { color: blue; }\n",
+            "staticassets/app.js": "console.log(1);\n",
+            "staticassets/.env": "SECRET=do-not-leak\n",
+            "staticassets/.git/config": "SECRET=do-not-leak\n",
+            "staticassets/.htaccess": "SECRET=do-not-leak\n",
+            "staticassets/css/.hidden": "SECRET=do-not-leak\n",
+        },
+    )
+    with project.start() as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def static_max_age_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("static_max_age_server"),
+        installed_apps=["django.contrib.staticfiles"],
+        settings_extra="""
+        STATIC_URL = "/static/"
+        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
+        BOLT_STATIC_MAX_AGE = 31536000
+        """,
+        extra_files={
+            "staticassets/app.js": "console.log(1);\n",
+        },
+    )
+    with project.start() as server:
+        yield server
 
 
 def test_static_files_include_csp_header(make_server_project):
@@ -65,22 +107,9 @@ def test_static_files_include_csp_header(make_server_project):
     assert "script-src 'self'" in csp
 
 
-def test_static_cache_control_header_from_max_age_setting(make_server_project):
+def test_static_cache_control_header_from_max_age_setting(static_max_age_server):
     """BOLT_STATIC_MAX_AGE = N sends `Cache-Control: public, max-age=N` on /static/."""
-    project = make_server_project(
-        installed_apps=["django.contrib.staticfiles"],
-        settings_extra="""
-        STATIC_URL = "/static/"
-        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
-        BOLT_STATIC_MAX_AGE = 31536000
-        """,
-        extra_files={
-            "staticassets/app.js": "console.log(1);\n",
-        },
-    )
-
-    with project.start() as server:
-        response = server.get("/static/app.js")
+    response = static_max_age_server.get("/static/app.js")
 
     assert response.status_code == 200
     assert response.headers.get("cache-control") == "public, max-age=31536000"
@@ -119,22 +148,10 @@ def test_static_dirs_as_path_objects_are_served(make_server_project):
     assert response.headers.get("x-content-type-options") == "nosniff"
 
 
-def test_static_supports_head_requests(make_server_project):
+def test_static_supports_head_requests(default_static_server):
     """HEAD on static must return GET's headers with an empty body."""
-    project = make_server_project(
-        installed_apps=["django.contrib.staticfiles"],
-        settings_extra="""
-        STATIC_URL = "/static/"
-        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
-        """,
-        extra_files={
-            "staticassets/test.css": "body { color: blue; }\n",
-        },
-    )
-
-    with project.start() as server:
-        head = server.request("HEAD", "/static/test.css")
-        get = server.get("/static/test.css")
+    head = default_static_server.request("HEAD", "/static/test.css")
+    get = default_static_server.get("/static/test.css")
 
     assert head.status_code == 200
     assert head.content == b""
@@ -142,24 +159,14 @@ def test_static_supports_head_requests(make_server_project):
     assert head.headers.get("etag") == get.headers.get("etag")
 
 
-def test_static_response_includes_nosniff(make_server_project):
+def test_static_response_includes_nosniff(default_static_server):
     """Static responses must carry X-Content-Type-Options: nosniff.
 
     Cheap defense-in-depth: even if STATIC_ROOT ever ends up with
     user-influenced content (compiled themes, plugin assets, etc.), browsers
     won't sniff a different type and execute it as something more dangerous.
     """
-    project = make_server_project(
-        installed_apps=["django.contrib.staticfiles"],
-        settings_extra="""
-        STATIC_URL = "/static/"
-        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
-        """,
-        extra_files={"staticassets/app.js": "console.log(1);\n"},
-    )
-
-    with project.start() as server:
-        response = server.get("/static/app.js")
+    response = default_static_server.get("/static/app.js")
 
     assert response.status_code == 200
     assert response.headers.get("x-content-type-options") == "nosniff", (
@@ -171,30 +178,20 @@ def test_static_response_includes_nosniff(make_server_project):
     "dotfile_path",
     [".env", ".git/config", ".htaccess", "css/.hidden"],
 )
-def test_static_dotfile_paths_return_404(make_server_project, dotfile_path):
+def test_static_dotfile_paths_return_404(default_static_server, dotfile_path):
     """Dotfile paths under STATIC_ROOT/STATICFILES_DIRS must not be served.
 
     STATIC_ROOT is the bundled-asset target for `collectstatic`. If anything
     sensitive leaked in (`.env`, `.git/`), it must not be reachable via
     /static/. nginx and Apache deny dotfiles by default for this reason.
     """
-    project = make_server_project(
-        installed_apps=["django.contrib.staticfiles"],
-        settings_extra="""
-        STATIC_URL = "/static/"
-        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
-        """,
-        extra_files={f"staticassets/{dotfile_path}": "SECRET=do-not-leak\n"},
-    )
-
-    with project.start() as server:
-        response = server.get(f"/static/{dotfile_path}")
+    response = default_static_server.get(f"/static/{dotfile_path}")
 
     assert response.status_code == 404, f"/static/{dotfile_path} must not be served, got {response.status_code}"
     assert b"SECRET=do-not-leak" not in response.content
 
 
-def test_static_cache_control_stays_public(make_server_project):
+def test_static_cache_control_stays_public(static_max_age_server):
     """Regression: static keeps `public, max-age=N` (only media flips to `private`).
 
     Static assets are admin-curated, content-hashed, and identical for every
@@ -202,18 +199,7 @@ def test_static_cache_control_stays_public(make_server_project):
     test guards against accidentally extending the media `private` fix to
     static.
     """
-    project = make_server_project(
-        installed_apps=["django.contrib.staticfiles"],
-        settings_extra="""
-        STATIC_URL = "/static/"
-        STATICFILES_DIRS = [str(BASE_DIR / "staticassets")]
-        BOLT_STATIC_MAX_AGE = 31536000
-        """,
-        extra_files={"staticassets/app.js": "console.log(1);\n"},
-    )
-
-    with project.start() as server:
-        response = server.get("/static/app.js")
+    response = static_max_age_server.get("/static/app.js")
 
     assert response.status_code == 200
     assert response.headers.get("cache-control") == "public, max-age=31536000"

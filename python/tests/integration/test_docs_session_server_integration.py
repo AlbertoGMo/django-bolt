@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
@@ -53,9 +54,10 @@ _TEMPLATES = [
 ]
 
 
-@pytest.fixture
-def docs_server(make_server_project):
-    project = make_server_project(
+@pytest.fixture(scope="module")
+def docs_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("docs_server"),
         api_module=app_module("docs_session"),
         installed_apps=["django.contrib.admin", "django.contrib.sessions", "django.contrib.messages"],
         middleware=[

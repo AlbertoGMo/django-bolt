@@ -18,20 +18,30 @@ import pytest
 from django_bolt.testing import TestClient
 
 from .apps import app_module, form_list
+from .helpers import create_server_project
+
+
+@pytest.fixture(scope="module")
+def form_list_server(tmp_path_factory):
+    """Share one stateless runbolt server across these checks."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("form_list_server"),
+        api_module=app_module("form_list"),
+    )
+    with project.start() as server:
+        yield server
 
 
 @pytest.mark.server_integration
-def test_urlencoded_repeated_keys_bind_to_list(make_server_project):
-    project = make_server_project(api_module=app_module("form_list"))
+def test_urlencoded_repeated_keys_bind_to_list(form_list_server):
     body = "name=alice&tags=red&tags=green&tags=blue&counts=1&counts=2"
 
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/form-list",
-            content=body,
-            headers={"content-type": "application/x-www-form-urlencoded"},
-        )
+    response = form_list_server.request(
+        "POST",
+        "/form-list",
+        content=body,
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -41,7 +51,7 @@ def test_urlencoded_repeated_keys_bind_to_list(make_server_project):
 
 
 @pytest.mark.server_integration
-def test_multipart_repeated_keys_bind_to_list(make_server_project):
+def test_multipart_repeated_keys_bind_to_list(form_list_server):
     """
     Verify that multipart/form-data repeated keys are bound to list fields and scalar values are converted and wrapped as needed.
 
@@ -50,20 +60,17 @@ def test_multipart_repeated_keys_bind_to_list(make_server_project):
     - tags: ["x", "y", "z"]
     - counts: [10]
     """
-    project = make_server_project(api_module=app_module("form_list"))
-
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/form-list",
-            files=[
-                ("name", (None, "bob")),
-                ("tags", (None, "x")),
-                ("tags", (None, "y")),
-                ("tags", (None, "z")),
-                ("counts", (None, "10")),
-            ],
-        )
+    response = form_list_server.request(
+        "POST",
+        "/form-list",
+        files=[
+            ("name", (None, "bob")),
+            ("tags", (None, "x")),
+            ("tags", (None, "y")),
+            ("tags", (None, "z")),
+            ("counts", (None, "10")),
+        ],
+    )
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -73,15 +80,12 @@ def test_multipart_repeated_keys_bind_to_list(make_server_project):
 
 
 @pytest.mark.server_integration
-def test_single_urlencoded_value_wraps_to_one_element_list(make_server_project):
-    project = make_server_project(api_module=app_module("form_list"))
-
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/form-list",
-            data={"name": "carol", "tags": "solo"},
-        )
+def test_single_urlencoded_value_wraps_to_one_element_list(form_list_server):
+    response = form_list_server.request(
+        "POST",
+        "/form-list",
+        data={"name": "carol", "tags": "solo"},
+    )
 
     assert response.status_code == 200, response.text
     data = response.json()
@@ -91,15 +95,12 @@ def test_single_urlencoded_value_wraps_to_one_element_list(make_server_project):
 
 
 @pytest.mark.server_integration
-def test_missing_list_field_uses_struct_default(make_server_project):
-    project = make_server_project(api_module=app_module("form_list"))
-
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/form-list",
-            data={"name": "dave"},
-        )
+def test_missing_list_field_uses_struct_default(form_list_server):
+    response = form_list_server.request(
+        "POST",
+        "/form-list",
+        data={"name": "dave"},
+    )
 
     assert response.status_code == 200, response.text
     data = response.json()

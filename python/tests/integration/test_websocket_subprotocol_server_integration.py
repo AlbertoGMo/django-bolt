@@ -6,7 +6,7 @@ import time
 import pytest
 
 from .apps import app_module
-from .helpers import SimpleWebSocketClient, attempt_ws_upgrade
+from .helpers import SimpleWebSocketClient, attempt_ws_upgrade, create_server_project
 
 pytestmark = pytest.mark.server_integration
 
@@ -38,9 +38,13 @@ def _upgrade_head(server, path: str, *, version: str = "13") -> tuple[str, dict[
     return lines[0], headers
 
 
-@pytest.fixture
-def server(make_server_project):
-    with make_server_project(api_module=app_module("websocket_subprotocol")).start() as running:
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("websocket_subprotocol_server"),
+        api_module=app_module("websocket_subprotocol"),
+    )
+    with project.start() as running:
         yield running
 
 

@@ -52,7 +52,7 @@ async def async_body():
     raise ValueError("boom in async body")
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def api():
     api = BoltAPI()
 
@@ -95,6 +95,12 @@ def api():
     return api
 
 
+@pytest.fixture(scope="module")
+def client(api):
+    with TestClient(api, raise_server_exceptions=False) as test_client:
+        yield test_client
+
+
 def _stream_errors(caplog) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.name == STREAM_LOGGER]
 
@@ -107,8 +113,8 @@ def _stream_errors(caplog) -> list[logging.LogRecord]:
         ("/iterator", "boom in iterator"),
     ],
 )
-def test_body_error_ends_the_body_and_is_logged(api, caplog, path, message):
-    with caplog.at_level(logging.ERROR, logger=STREAM_LOGGER), TestClient(api, raise_server_exceptions=False) as client:
+def test_body_error_ends_the_body_and_is_logged(client, caplog, path, message):
+    with caplog.at_level(logging.ERROR, logger=STREAM_LOGGER):
         response = client.get(path)
 
     assert response.status_code == 200
@@ -123,8 +129,8 @@ def test_body_error_ends_the_body_and_is_logged(api, caplog, path, message):
     ("path", "message"),
     [("/iter-fails", "boom in __iter__"), ("/aiter-fails", "boom in __aiter__")],
 )
-def test_an_error_before_the_first_chunk_gives_an_empty_body_and_is_logged(api, caplog, path, message):
-    with caplog.at_level(logging.ERROR, logger=STREAM_LOGGER), TestClient(api, raise_server_exceptions=False) as client:
+def test_an_error_before_the_first_chunk_gives_an_empty_body_and_is_logged(client, caplog, path, message):
+    with caplog.at_level(logging.ERROR, logger=STREAM_LOGGER):
         response = client.get(path)
 
     assert response.status_code == 200
@@ -134,8 +140,8 @@ def test_an_error_before_the_first_chunk_gives_an_empty_body_and_is_logged(api, 
 
 
 @pytest.mark.parametrize("path", ["/ok-async", "/ok-sync"])
-def test_a_body_that_ends_normally_logs_nothing(api, caplog, path):
-    with caplog.at_level(logging.DEBUG, logger=STREAM_LOGGER), TestClient(api) as client:
+def test_a_body_that_ends_normally_logs_nothing(client, caplog, path):
+    with caplog.at_level(logging.DEBUG, logger=STREAM_LOGGER):
         response = client.get(path)
 
     assert response.content == b"a,b,"

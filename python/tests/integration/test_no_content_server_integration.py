@@ -7,6 +7,17 @@ import socket
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
+
+
+@pytest.fixture(scope="module")
+def no_content_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("no_content"),
+        api_module=app_module("no_content"),
+    )
+    with project.start(startup_path="/health") as server:
+        yield server
 
 
 def _pipeline(server, path: str) -> bytes:
@@ -27,10 +38,8 @@ def _pipeline(server, path: str) -> bytes:
 
 @pytest.mark.server_integration
 @pytest.mark.parametrize("path", ["/response", "/json", "/django", "/none"])
-def test_204_has_no_body_on_a_reused_connection(make_server_project, path):
-    project = make_server_project(api_module=app_module("no_content"))
-    with project.start(startup_path="/health") as server:
-        raw = _pipeline(server, path)
+def test_204_has_no_body_on_a_reused_connection(no_content_server, path):
+    raw = _pipeline(no_content_server, path)
 
     first, _, rest = raw.partition(b"\r\n\r\n")
     assert first.startswith(b"HTTP/1.1 204 No Content")

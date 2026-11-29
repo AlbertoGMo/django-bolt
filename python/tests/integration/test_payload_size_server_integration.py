@@ -15,12 +15,25 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
+from .helpers import create_server_project
 
 pytestmark = pytest.mark.server_integration
 
 
 # Keep the limit small so the body crosses it after a couple of chunks.
 SETTINGS_EXTRA = "BOLT_MAX_UPLOAD_SIZE = 2000"
+
+
+@pytest.fixture(scope="module")
+def payload_sink_server(tmp_path_factory):
+    """Share one stateless runbolt server across these checks."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("payload_sink_server"),
+        api_module=app_module("payload_sink"),
+        settings_extra=SETTINGS_EXTRA,
+    )
+    with project.start() as server:
+        yield server
 
 
 def _chunks(total: int, chunk: int = 1000):
@@ -31,19 +44,17 @@ def _chunks(total: int, chunk: int = 1000):
         yield b"x" * n
 
 
-def test_chunked_over_limit_rejected_with_413(make_server_project):
+def test_chunked_over_limit_rejected_with_413(payload_sink_server):
     """A chunked body (no Content-Length) over the limit must 413 mid-stream."""
-    project = make_server_project(api_module=app_module("payload_sink"), settings_extra=SETTINGS_EXTRA)
-    with project.start() as server:
-        # 50 KB streamed as chunks → no Content-Length → only the streaming
-        # total_read check can stop it. (Garbage body: the size check fires
-        # before JSON validation, so this asserts the overflow branch, not 422.)
-        response = server.request(
-            "POST",
-            "/sink",
-            content=_chunks(50_000),
-            headers={"content-type": "application/json"},
-        )
+    # 50 KB streamed as chunks → no Content-Length → only the streaming
+    # total_read check can stop it. (Garbage body: the size check fires
+    # before JSON validation, so this asserts the overflow branch, not 422.)
+    response = payload_sink_server.request(
+        "POST",
+        "/sink",
+        content=_chunks(50_000),
+        headers={"content-type": "application/json"},
+    )
     assert response.status_code == 413, (
         f"chunked over-limit body must 413 via the streaming check, got {response.status_code}"
     )
@@ -67,7 +78,7 @@ def _multipart_chunks(payload: bytes, chunk: int = 1000):
         yield body[i : i + chunk]
 
 
-def test_chunked_multipart_over_aggregate_limit_rejected_with_413(make_server_project):
+def test_chunked_multipart_over_aggregate_limit_rejected_with_413(payload_sink_server):
     """Chunked multipart over BOLT_MAX_UPLOAD_SIZE must 413 via the aggregate check.
 
     No Content-Length (streamed) → the fast-reject can't fire, and the per-file
@@ -76,14 +87,12 @@ def test_chunked_multipart_over_aggregate_limit_rejected_with_413(make_server_pr
     for the master-merge that dropped the max_total_size wiring from the
     production parse_multipart call.
     """
-    project = make_server_project(api_module=app_module("payload_sink"), settings_extra=SETTINGS_EXTRA)
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/upload",
-            content=_multipart_chunks(b"x" * 50_000),
-            headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
-        )
+    response = payload_sink_server.request(
+        "POST",
+        "/upload",
+        content=_multipart_chunks(b"x" * 50_000),
+        headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
+    )
     assert response.status_code == 413, (
         f"chunked multipart over the aggregate limit must 413, got {response.status_code}: {response.text[:200]}"
     )
@@ -98,50 +107,44 @@ def _endless_part_header(total: int, chunk: int = 1000):
         yield b"a" * chunk
 
 
-def test_chunked_multipart_with_an_endless_part_header_is_rejected_with_413(make_server_project):
+def test_chunked_multipart_with_an_endless_part_header_is_rejected_with_413(payload_sink_server):
     """The multipart parser buffers a part header until it ends, so the byte count must cover the whole stream.
 
     The field bytes stay at 0, so the aggregate check of parse_multipart never runs.
     """
-    project = make_server_project(api_module=app_module("payload_sink"), settings_extra=SETTINGS_EXTRA)
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/upload",
-            content=_endless_part_header(50_000),
-            headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
-        )
+    response = payload_sink_server.request(
+        "POST",
+        "/upload",
+        content=_endless_part_header(50_000),
+        headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
+    )
     assert response.status_code == 413, (
         f"an endless part header over the limit must 413, got {response.status_code}: {response.text[:200]}"
     )
 
 
-def test_chunked_multipart_under_aggregate_limit_succeeds(make_server_project):
+def test_chunked_multipart_under_aggregate_limit_succeeds(payload_sink_server):
     """A small chunked multipart body must not be size-rejected (control)."""
-    project = make_server_project(api_module=app_module("payload_sink"), settings_extra=SETTINGS_EXTRA)
-    with project.start() as server:
-        response = server.request(
-            "POST",
-            "/upload",
-            content=_multipart_chunks(b"y" * 500),
-            headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
-        )
+    response = payload_sink_server.request(
+        "POST",
+        "/upload",
+        content=_multipart_chunks(b"y" * 500),
+        headers={"content-type": f"multipart/form-data; boundary={_BOUNDARY}"},
+    )
     assert response.status_code == 200, f"expected 200, got {response.status_code}: {response.text[:200]}"
     assert response.json()["size"] == 500
 
 
-def test_chunked_under_limit_is_not_size_rejected(make_server_project):
+def test_chunked_under_limit_is_not_size_rejected(payload_sink_server):
     """A small chunked body must not be size-rejected (control for the above)."""
-    project = make_server_project(api_module=app_module("payload_sink"), settings_extra=SETTINGS_EXTRA)
-    with project.start() as server:
-        # Valid small JSON, streamed chunked and well under the 2000-byte limit.
-        body = b'{"data":"' + b"y" * 200 + b'"}'
-        response = server.request(
-            "POST",
-            "/sink",
-            content=iter([body]),
-            headers={"content-type": "application/json"},
-        )
+    # Valid small JSON, streamed chunked and well under the 2000-byte limit.
+    body = b'{"data":"' + b"y" * 200 + b'"}'
+    response = payload_sink_server.request(
+        "POST",
+        "/sink",
+        content=iter([body]),
+        headers={"content-type": "application/json"},
+    )
     # Must not be a 413 (size). 200 expected; never the payload-too-large path.
     assert response.status_code != 413, "under-limit chunked body must not be size-rejected"
     assert response.status_code == 200, f"expected 200, got {response.status_code}: {response.text[:200]}"

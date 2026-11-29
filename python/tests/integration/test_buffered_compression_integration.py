@@ -21,9 +21,51 @@ from __future__ import annotations
 import pytest
 
 from .apps import app_module
-from .helpers import ServerProject
+from .helpers import ServerProject, create_server_project
 
 pytestmark = pytest.mark.server_integration
+
+
+@pytest.fixture(scope="module")
+def brotli_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("brotli_server"),
+        settings_extra="""
+        from django_bolt.middleware import CompressionConfig
+        BOLT_COMPRESSION = CompressionConfig(backend="brotli")
+        """,
+        api_module=app_module("compression_data"),
+    )
+    with project.start(startup_path="/health") as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def minimum_size_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("minimum_size_server"),
+        settings_extra="""
+        from django_bolt.middleware import CompressionConfig
+        BOLT_COMPRESSION = CompressionConfig(backend="brotli", minimum_size=1000)
+        """,
+        api_module=app_module("compression_data"),
+    )
+    with project.start(startup_path="/health") as server:
+        yield server
+
+
+@pytest.fixture(scope="module")
+def compression_sse_server(tmp_path_factory):
+    project = create_server_project(
+        tmp_path_factory.mktemp("compression_sse_server"),
+        settings_extra="""
+        from django_bolt.middleware import CompressionConfig
+        BOLT_COMPRESSION = CompressionConfig(backend="brotli")
+        """,
+        api_module=app_module("compression_sse"),
+    )
+    with project.start(startup_path="/health") as server:
+        yield server
 
 
 # ─── Project factory ────────────────────────────────────────────────────
@@ -82,11 +124,9 @@ def test_a_head_answer_sends_no_wrong_content_length(make_server_project):
 # ─── Per-codec roundtrip ────────────────────────────────────────────────
 
 
-def test_buffered_brotli_roundtrip_end_to_end(make_server_project):
+def test_buffered_brotli_roundtrip_end_to_end(brotli_server):
     """Brotli backend: wire is Content-Encoding: br, body decodes to JSON."""
-    project = _make_buffered_project(make_server_project, backend="brotli")
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "br"})
+    resp = brotli_server.get("/data", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "br"
@@ -119,14 +159,12 @@ def test_buffered_zstd_roundtrip_end_to_end(make_server_project):
 # ─── Wire bytes are actually smaller ────────────────────────────────────
 
 
-def test_buffered_brotli_wire_bytes_smaller_than_plaintext(make_server_project):
+def test_buffered_brotli_wire_bytes_smaller_than_plaintext(brotli_server):
     """Wire-transferred byte count must be smaller than the plaintext JSON,
     proving the middleware actually compressed instead of just setting a
     header. Guards against regressions where Content-Encoding is set but
     the body never makes it through the codec."""
-    project = _make_buffered_project(make_server_project, backend="brotli")
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "br"})
+    resp = brotli_server.get("/data", headers={"Accept-Encoding": "br"})
 
     assert resp.headers.get("content-encoding", "").lower() == "br"
     plaintext_len = len(b'{"payload":"' + b"x" * 2000 + b'"}')
@@ -137,23 +175,19 @@ def test_buffered_brotli_wire_bytes_smaller_than_plaintext(make_server_project):
 # ─── minimum_size threshold ─────────────────────────────────────────────
 
 
-def test_buffered_below_minimum_size_passes_through_uncompressed(make_server_project):
+def test_buffered_below_minimum_size_passes_through_uncompressed(minimum_size_server):
     """`/tiny` is well below the configured 1000-byte threshold and must
     leave the server uncompressed."""
-    project = _make_buffered_project(make_server_project, backend="brotli", minimum_size=1000)
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/tiny", headers={"Accept-Encoding": "br"})
+    resp = minimum_size_server.get("/tiny", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding") is None
     assert resp.json() == {"x": "small"}
 
 
-def test_buffered_above_minimum_size_is_compressed(make_server_project):
+def test_buffered_above_minimum_size_is_compressed(minimum_size_server):
     """Same config compresses the larger `/data` route above the threshold."""
-    project = _make_buffered_project(make_server_project, backend="brotli", minimum_size=1000)
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "br"})
+    resp = minimum_size_server.get("/data", headers={"Accept-Encoding": "br"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "br"
@@ -244,21 +278,13 @@ def test_zstd_level_extreme_value_roundtrip(make_server_project):
 # ─── Shared config: buffered + SSE on one BoltAPI ───────────────────────
 
 
-def test_buffered_and_sse_share_one_compression_config(make_server_project):
+def test_buffered_and_sse_share_one_compression_config(compression_sse_server):
     """A single ``CompressionConfig`` must drive both the global buffered
     middleware *and* the per-chunk streaming codec. Pins the contract that
     streaming compression reads the same config the buffered middleware
     reads — not a parallel store."""
-    project = make_server_project(
-        settings_extra="""
-        from django_bolt.middleware import CompressionConfig
-        BOLT_COMPRESSION = CompressionConfig(backend="brotli")
-        """,
-        api_module=app_module("compression_sse"),
-    )
-    with project.start(startup_path="/health") as server:
-        buf = server.get("/buffered", headers={"Accept-Encoding": "br"})
-        ev = server.get("/sse", headers={"Accept-Encoding": "br"})
+    buf = compression_sse_server.get("/buffered", headers={"Accept-Encoding": "br"})
+    ev = compression_sse_server.get("/sse", headers={"Accept-Encoding": "br"})
 
     assert buf.status_code == 200
     assert buf.headers.get("content-encoding", "").lower() == "br"
@@ -282,58 +308,44 @@ def test_buffered_and_sse_share_one_compression_config(make_server_project):
 # four cases below.
 
 
-def test_buffered_q0_on_backend_falls_back_to_gzip(make_server_project):
+def test_buffered_q0_on_backend_falls_back_to_gzip(brotli_server):
     """`Accept-Encoding: br;q=0, gzip` explicitly rejects brotli even though
     "br" appears in the header. The unified parser must honor q=0 and pick
     gzip via the configured fallback."""
-    project = _make_buffered_project(make_server_project, backend="brotli")
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "br;q=0, gzip"})
+    resp = brotli_server.get("/data", headers={"Accept-Encoding": "br;q=0, gzip"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "gzip"
     assert resp.json() == {"payload": "x" * 2000}
 
 
-def test_buffered_star_wildcard_accepts_backend(make_server_project):
+def test_buffered_star_wildcard_accepts_backend(brotli_server):
     """`Accept-Encoding: *` accepts any unmentioned coding. Brotli backend
     must be selected."""
-    project = _make_buffered_project(make_server_project, backend="brotli")
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "*"})
+    resp = brotli_server.get("/data", headers={"Accept-Encoding": "*"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "br"
     assert resp.json() == {"payload": "x" * 2000}
 
 
-def test_buffered_star_q0_rejects_unmentioned_codings(make_server_project):
+def test_buffered_star_q0_rejects_unmentioned_codings(brotli_server):
     """`Accept-Encoding: gzip, *;q=0` means "gzip only, everything else
     rejected". Brotli backend must lose to the gzip fallback, not be
     picked just because the header is non-empty."""
-    project = _make_buffered_project(make_server_project, backend="brotli")
-    with project.start(startup_path="/health") as server:
-        resp = server.get("/data", headers={"Accept-Encoding": "gzip, *;q=0"})
+    resp = brotli_server.get("/data", headers={"Accept-Encoding": "gzip, *;q=0"})
 
     assert resp.status_code == 200
     assert resp.headers.get("content-encoding", "").lower() == "gzip"
     assert resp.json() == {"payload": "x" * 2000}
 
 
-def test_buffered_and_sse_share_negotiation_parser(make_server_project):
+def test_buffered_and_sse_share_negotiation_parser(compression_sse_server):
     """`br;q=0` must be honored identically on buffered and SSE routes.
     Both paths share `accepts_encoding`, so a header that explicitly
     rejects brotli must fall back to gzip on both."""
-    project = make_server_project(
-        settings_extra="""
-        from django_bolt.middleware import CompressionConfig
-        BOLT_COMPRESSION = CompressionConfig(backend="brotli")
-        """,
-        api_module=app_module("compression_sse"),
-    )
-    with project.start(startup_path="/health") as server:
-        buf = server.get("/buffered", headers={"Accept-Encoding": "br;q=0, gzip"})
-        ev = server.get("/sse", headers={"Accept-Encoding": "br;q=0, gzip"})
+    buf = compression_sse_server.get("/buffered", headers={"Accept-Encoding": "br;q=0, gzip"})
+    ev = compression_sse_server.get("/sse", headers={"Accept-Encoding": "br;q=0, gzip"})
 
     assert buf.status_code == 200
     assert buf.headers.get("content-encoding", "").lower() == "gzip"

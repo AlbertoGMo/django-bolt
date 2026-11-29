@@ -5,16 +5,25 @@ import pytest
 from django_bolt.testing import TestClient
 
 from .apps import app_module, union_response
+from .helpers import create_server_project
+
+
+@pytest.fixture(scope="module")
+def union_response_server(tmp_path_factory):
+    """Share one stateless runbolt server across these checks."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("union_response_server"),
+        api_module=app_module("union_response"),
+    )
+    with project.start() as server:
+        yield server
 
 
 @pytest.mark.server_integration
-def test_union_response_each_branch_carries_tag(make_server_project):
-    project = make_server_project(api_module=app_module("union_response"))
-
-    with project.start() as server:
-        post = server.get("/feed/0")
-        comment = server.get("/feed/1")
-        like = server.get("/feed/2")
+def test_union_response_each_branch_carries_tag(union_response_server):
+    post = union_response_server.get("/feed/0")
+    comment = union_response_server.get("/feed/1")
+    like = union_response_server.get("/feed/2")
 
     assert post.status_code == 200
     assert post.json() == {
@@ -45,11 +54,8 @@ def test_union_response_each_branch_carries_tag(make_server_project):
 
 
 @pytest.mark.server_integration
-def test_union_response_list_serializes_mixed_tags(make_server_project):
-    project = make_server_project(api_module=app_module("union_response"))
-
-    with project.start() as server:
-        response = server.get("/feed")
+def test_union_response_list_serializes_mixed_tags(union_response_server):
+    response = union_response_server.get("/feed")
 
     assert response.status_code == 200
     body = response.json()
@@ -60,11 +66,8 @@ def test_union_response_list_serializes_mixed_tags(make_server_project):
 
 
 @pytest.mark.server_integration
-def test_union_response_openapi_advertises_all_branches(make_server_project):
-    project = make_server_project(api_module=app_module("union_response"))
-
-    with project.start() as server:
-        response = server.get("/docs/openapi.json")
+def test_union_response_openapi_advertises_all_branches(union_response_server):
+    response = union_response_server.get("/docs/openapi.json")
 
     assert response.status_code == 200
     spec = response.json()

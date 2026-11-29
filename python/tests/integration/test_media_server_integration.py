@@ -5,23 +5,58 @@ import textwrap
 
 import pytest
 
+from .helpers import create_server_project
+
 pytestmark = pytest.mark.server_integration
 
 
-def test_media_files_served_from_media_root(make_server_project):
-    """Files under MEDIA_ROOT are reachable at MEDIA_URL through the Rust pipeline."""
-    project = make_server_project(
+@pytest.fixture(scope="module")
+def media_server(tmp_path_factory):
+    """One server for stateless media tests that use the default settings."""
+    project = create_server_project(
+        tmp_path_factory.mktemp("media_server"),
         settings_extra="""
         MEDIA_URL = "/media/"
         MEDIA_ROOT = str(BASE_DIR / "mediafiles")
         """,
         extra_files={
             "mediafiles/upload.txt": "user uploaded content\n",
+            "mediafiles/keep.txt": "ok\n",
+            "mediafiles/photo.bin": b"\x00" * 4096,
+            "mediafiles/clip.bin": b"abcdefghijklmnopqrstuvwxyz" * 64,
+            "mediafiles/photos/a.txt": "a\n",
+            "mediafiles/photos/b.txt": "b\n",
+            "mediafiles/evil.html": b"<script>alert(1)</script>",
+            "mediafiles/evil.htm": b"<script>alert(1)</script>",
+            "mediafiles/evil.xhtml": b"<html><script>alert(1)</script></html>",
+            "mediafiles/evil.shtml": b'<!--#exec cmd="x" --><script>alert(1)</script>',
+            "mediafiles/evil.svg": b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+            "mediafiles/evil.svgz": b"\x1f\x8bsvg-bytes-here",
+            "mediafiles/evil.xml": b"<?xml version='1.0'?><root/>",
+            "mediafiles/evil.xsl": b"<?xml version='1.0'?><xsl:stylesheet/>",
+            "mediafiles/evil.xslt": b"<?xml version='1.0'?><xsl:stylesheet/>",
+            "mediafiles/evil.js": b"alert(1)",
+            "mediafiles/evil.mjs": b"export default 1;",
+            "mediafiles/evil.wasm": b"\x00asm\x01\x00\x00\x00",
+            "mediafiles/photo.png": b"\x89PNG\r\n\x1a\n" + b"\x00" * 32,
+            "mediafiles/avatar.jpg": b"\xff\xd8\xff\xe0" + b"\x00" * 32,
+            "mediafiles/doc.pdf": b"%PDF-1.4\n%%EOF\n",
+            "mediafiles/readme.txt": b"hello\n",
+            "mediafiles/data.json": b'{"ok":true}\n',
+            "mediafiles/.env": "SECRET=do-not-leak\n",
+            "mediafiles/.git/config": "SECRET=do-not-leak\n",
+            "mediafiles/.htaccess": "SECRET=do-not-leak\n",
+            "mediafiles/subdir/.ssh/id_rsa": "SECRET=do-not-leak\n",
+            "mediafiles/ok/.hidden": "SECRET=do-not-leak\n",
         },
     )
-
     with project.start() as server:
-        response = server.get("/media/upload.txt")
+        yield server
+
+
+def test_media_files_served_from_media_root(media_server):
+    """Files under MEDIA_ROOT are reachable at MEDIA_URL through the Rust pipeline."""
+    response = media_server.get("/media/upload.txt")
 
     assert response.status_code == 200
     assert "text/plain" in response.headers.get("content-type", "")
@@ -118,23 +153,12 @@ def test_media_does_not_fall_through_to_static_finders(make_server_project):
     )
 
 
-def test_media_response_sets_caching_and_nosniff_headers(make_server_project):
+def test_media_response_sets_caching_and_nosniff_headers(media_server):
     """Media responses expose conditional-request headers and forbid MIME sniffing."""
-    project = make_server_project(
-        settings_extra="""
-        MEDIA_URL = "/media/"
-        MEDIA_ROOT = str(BASE_DIR / "mediafiles")
-        """,
-        extra_files={
-            "mediafiles/photo.bin": b"\x00" * 4096,
-        },
-    )
-
-    with project.start() as server:
-        response = server.get("/media/photo.bin")
-        etag = response.headers.get("etag")
-        last_modified = response.headers.get("last-modified")
-        conditional = server.get("/media/photo.bin", headers={"If-None-Match": etag or ""})
+    response = media_server.get("/media/photo.bin")
+    etag = response.headers.get("etag")
+    last_modified = response.headers.get("last-modified")
+    conditional = media_server.get("/media/photo.bin", headers={"If-None-Match": etag or ""})
 
     assert response.status_code == 200
     assert response.headers.get("x-content-type-options") == "nosniff"
@@ -145,42 +169,20 @@ def test_media_response_sets_caching_and_nosniff_headers(make_server_project):
     )
 
 
-def test_media_range_request_returns_partial_content(make_server_project):
+def test_media_range_request_returns_partial_content(media_server):
     """Range requests must serve a slice of the file, not the whole thing."""
     body = b"abcdefghijklmnopqrstuvwxyz" * 64  # 1664 bytes
-    project = make_server_project(
-        settings_extra="""
-        MEDIA_URL = "/media/"
-        MEDIA_ROOT = str(BASE_DIR / "mediafiles")
-        """,
-        extra_files={
-            "mediafiles/clip.bin": body,
-        },
-    )
-
-    with project.start() as server:
-        response = server.get("/media/clip.bin", headers={"Range": "bytes=0-15"})
+    response = media_server.get("/media/clip.bin", headers={"Range": "bytes=0-15"})
 
     assert response.status_code == 206
     assert response.content == body[:16]
     assert response.headers.get("content-range", "").startswith("bytes 0-15/")
 
 
-def test_media_range_to_the_end_returns_partial_content(make_server_project):
+def test_media_range_to_the_end_returns_partial_content(media_server):
     """`bytes=0-` asks for the whole file as a range. It gets 206, not 200 with Content-Range."""
     body = b"abcdefghijklmnopqrstuvwxyz" * 64
-    project = make_server_project(
-        settings_extra="""
-        MEDIA_URL = "/media/"
-        MEDIA_ROOT = str(BASE_DIR / "mediafiles")
-        """,
-        extra_files={
-            "mediafiles/clip.bin": body,
-        },
-    )
-
-    with project.start() as server:
-        response = server.get("/media/clip.bin", headers={"Range": "bytes=0-"})
+    response = media_server.get("/media/clip.bin", headers={"Range": "bytes=0-"})
 
     assert response.status_code == 206
     assert response.content == body
@@ -189,30 +191,19 @@ def test_media_range_to_the_end_returns_partial_content(make_server_project):
     assert "content-encoding" not in response.headers
 
 
-def test_media_range_with_a_stale_if_range_returns_the_whole_file(make_server_project):
+def test_media_range_with_a_stale_if_range_returns_the_whole_file(media_server):
     """RFC 9110 section 13.1.5: an If-Range that does not match gives the whole file.
 
     Else a client that resumes a download joins bytes of two versions of the file.
     """
     body = b"abcdefghijklmnopqrstuvwxyz" * 64
-    project = make_server_project(
-        settings_extra="""
-        MEDIA_URL = "/media/"
-        MEDIA_ROOT = str(BASE_DIR / "mediafiles")
-        """,
-        extra_files={
-            "mediafiles/clip.bin": body,
-        },
-    )
-
-    with project.start() as server:
-        etag = server.get("/media/clip.bin", headers={"Accept-Encoding": "identity"}).headers["etag"]
-        current = server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": etag})
-        stale = server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": '"stale"'})
-        # A coded answer has a weak ETag (RFC 9110, section 8.8.1), and a weak
-        # ETag never matches If-Range. Thus plain range bytes never follow coded ones.
-        coded_etag = server.get("/media/clip.bin", headers={"Accept-Encoding": "br"}).headers["etag"]
-        from_coded = server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": coded_etag})
+    etag = media_server.get("/media/clip.bin", headers={"Accept-Encoding": "identity"}).headers["etag"]
+    current = media_server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": etag})
+    stale = media_server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": '"stale"'})
+    # A coded answer has a weak ETag (RFC 9110, section 8.8.1), and a weak
+    # ETag never matches If-Range. Thus plain range bytes never follow coded ones.
+    coded_etag = media_server.get("/media/clip.bin", headers={"Accept-Encoding": "br"}).headers["etag"]
+    from_coded = media_server.get("/media/clip.bin", headers={"Range": "bytes=0-15", "If-Range": coded_etag})
 
     assert current.status_code == 206
     assert current.content == body[:16]
@@ -262,20 +253,9 @@ def test_media_revalidation_returns_the_etag_that_the_client_holds(make_server_p
         "/media/%2e%2e/etc/passwd",
     ],
 )
-def test_media_traversal_blocked(make_server_project, attack_path):
+def test_media_traversal_blocked(media_server, attack_path):
     """Directory-traversal attempts must never escape MEDIA_ROOT."""
-    project = make_server_project(
-        settings_extra="""
-        MEDIA_URL = "/media/"
-        MEDIA_ROOT = str(BASE_DIR / "mediafiles")
-        """,
-        extra_files={
-            "mediafiles/keep.txt": "ok\n",
-        },
-    )
-
-    with project.start() as server:
-        response = server.get(attack_path)
+    response = media_server.get(attack_path)
 
     assert response.status_code in (400, 404), f"{attack_path} must not succeed, got {response.status_code}"
 
@@ -327,13 +307,10 @@ def _media_project(make_server_project, extra_settings: str = "", **kwargs):
     )
 
 
-def test_media_head_returns_headers_without_body(make_server_project):
+def test_media_head_returns_headers_without_body(media_server):
     """HEAD must mirror GET's headers (incl. nosniff) but never return a body."""
-    project = _media_project(make_server_project)
-
-    with project.start() as server:
-        head = server.request("HEAD", "/media/upload.txt")
-        get = server.get("/media/upload.txt")
+    head = media_server.request("HEAD", "/media/upload.txt")
+    get = media_server.get("/media/upload.txt")
 
     assert head.status_code == 200
     assert head.content == b"", "HEAD response must have an empty body"
@@ -343,37 +320,25 @@ def test_media_head_returns_headers_without_body(make_server_project):
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_media_rejects_write_methods(make_server_project, method):
+def test_media_rejects_write_methods(media_server, method):
     """Media route is read-only; write methods must return 405.
 
     Asserting exactly 405 (not 404) so a regression that fails to register the
     route at all — which would 404 everything — can't silently pass this test.
     """
-    project = _media_project(make_server_project)
-
-    with project.start() as server:
-        response = server.request(method, "/media/upload.txt")
+    response = media_server.request(method, "/media/upload.txt")
 
     assert response.status_code == 405, (
         f"{method} /media/upload.txt must return 405 Method Not Allowed, got {response.status_code}"
     )
 
 
-def test_media_directory_request_does_not_list_or_500(make_server_project):
+def test_media_directory_request_does_not_list_or_500(media_server):
     """GET on a directory inside MEDIA_ROOT must 404, not list contents or 500."""
-    project = _media_project(
-        make_server_project,
-        extra_files={
-            "mediafiles/photos/a.txt": "a\n",
-            "mediafiles/photos/b.txt": "b\n",
-        },
-    )
-
-    with project.start() as server:
-        # follow_redirects=True (helpers.py), so a 301 → trailing-slash redirect
-        # would be transparently chased; we care about the final response.
-        response = server.get("/media/photos")
-        trailing = server.get("/media/photos/")
+    # follow_redirects=True (helpers.py), so a 301 → trailing-slash redirect
+    # would be transparently chased; we care about the final response.
+    response = media_server.get("/media/photos")
+    trailing = media_server.get("/media/photos/")
 
     assert response.status_code == 404, f"/media/photos must 404, got {response.status_code}"
     assert trailing.status_code == 404, f"/media/photos/ must 404 (not list), got {trailing.status_code}"
@@ -382,12 +347,9 @@ def test_media_directory_request_does_not_list_or_500(make_server_project):
         assert b"b.txt" not in body, "directory listing must not appear in the response body"
 
 
-def test_media_root_path_returns_404(make_server_project):
+def test_media_root_path_returns_404(media_server):
     """GET /media/ (no file) must not list MEDIA_ROOT."""
-    project = _media_project(make_server_project)
-
-    with project.start() as server:
-        response = server.get("/media/")
+    response = media_server.get("/media/")
 
     assert response.status_code in (301, 404)
     assert b"upload.txt" not in response.content
@@ -402,12 +364,9 @@ def test_media_root_path_returns_404(make_server_project):
         "/media//etc/passwd",  # leading-slash absolute path
     ],
 )
-def test_media_exotic_traversal_blocked(make_server_project, attack_path):
+def test_media_exotic_traversal_blocked(media_server, attack_path):
     """Encoded and platform-specific traversal variants must not escape MEDIA_ROOT."""
-    project = _media_project(make_server_project)
-
-    with project.start() as server:
-        response = server.get(attack_path)
+    response = media_server.get(attack_path)
 
     assert response.status_code in (400, 404), f"{attack_path} must not succeed, got {response.status_code}"
     # Whatever it returns, it must not contain /etc/passwd content
@@ -550,20 +509,14 @@ def test_media_serves_csp_header_when_configured(make_server_project):
         ("evil.wasm", b"\x00asm\x01\x00\x00\x00"),
     ],
 )
-def test_media_dangerous_uploads_force_attachment_and_octet_stream(make_server_project, filename, body):
+def test_media_dangerous_uploads_force_attachment_and_octet_stream(media_server, filename, body):
     """User-uploaded scriptable types must be downloaded, not rendered.
 
     The bug this guards against: stored XSS via a user uploading
     `<script>alert(document.cookie)</script>` as `.html`/`.svg`/`.js` and the
     browser executing it inline at `/media/...` (i.e. in the app's origin).
     """
-    project = _media_project(
-        make_server_project,
-        extra_files={f"mediafiles/{filename}": body},
-    )
-
-    with project.start() as server:
-        response = server.get(f"/media/{filename}")
+    response = media_server.get(f"/media/{filename}")
 
     assert response.status_code == 200
     # MUST be the inert type — the browser will not interpret octet-stream.
@@ -589,7 +542,7 @@ def test_media_dangerous_uploads_force_attachment_and_octet_stream(make_server_p
         ("data.json", b'{"ok":true}\n', "application/json"),
     ],
 )
-def test_media_safe_types_keep_their_content_type(make_server_project, filename, body, content_type_prefix):
+def test_media_safe_types_keep_their_content_type(media_server, filename, body, content_type_prefix):
     """Regression guard for the XSS fix.
 
     The dangerous-extension rewrite must NOT break legitimate inline serving
@@ -603,13 +556,7 @@ def test_media_safe_types_keep_their_content_type(make_server_project, filename,
     here because actix-files chooses inline vs. attachment per type (PDFs
     default to attachment with a filename, independent of our security fix).
     """
-    project = _media_project(
-        make_server_project,
-        extra_files={f"mediafiles/{filename}": body},
-    )
-
-    with project.start() as server:
-        response = server.get(f"/media/{filename}")
+    response = media_server.get(f"/media/{filename}")
 
     assert response.status_code == 200
     ct = response.headers.get("content-type", "")
@@ -633,20 +580,14 @@ def test_media_safe_types_keep_their_content_type(make_server_project, filename,
         "ok/.hidden",
     ],
 )
-def test_media_dotfile_paths_return_404(make_server_project, dotfile_path):
+def test_media_dotfile_paths_return_404(media_server, dotfile_path):
     """Hidden / dotfile paths under MEDIA_ROOT must not be served.
 
     Even though MEDIA_ROOT is meant for user uploads, stray secrets do end up
     there (`.env`, leftover `.git/`, editor backups). nginx and Apache deny
     dotfiles by default for this reason — django-bolt should too.
     """
-    project = _media_project(
-        make_server_project,
-        extra_files={f"mediafiles/{dotfile_path}": "SECRET=do-not-leak\n"},
-    )
-
-    with project.start() as server:
-        response = server.get(f"/media/{dotfile_path}")
+    response = media_server.get(f"/media/{dotfile_path}")
 
     assert response.status_code == 404, f"/media/{dotfile_path} must not be served, got {response.status_code}"
     assert b"SECRET=do-not-leak" not in response.content
