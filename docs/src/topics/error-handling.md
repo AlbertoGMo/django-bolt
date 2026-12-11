@@ -427,6 +427,47 @@ With a formatter, Bolt does not send the Django debug page for a 500 error when 
 
 The formatter does not change a response that a handler or a middleware returns. It does not change the responses of a WebSocket handshake, an ASGI mount, an MCP mount, or a static file.
 
+### Localized 404 pages
+
+An unmatched path gets its 404 from the Rust core, so the Django middleware does not run. The error formatter is the place to localize that page. For an HTML page, `render_error_template()` renders a Django template with the Django middleware of the API around it, so translations, context processors and `{% url %}` work:
+
+```python
+# errors.py
+from django_bolt.error_handlers import BoltError
+from django_bolt.responses import Response
+from django_bolt.shortcuts import render_error_template
+
+
+async def format_error(error: BoltError, request):
+    wants_html = (
+        request.method in ("GET", "HEAD")
+        and "text/html" in request.headers.get("accept", "")
+    )
+    if error.status == 404 and wants_html:
+        # An unmatched path runs no middleware, so render the page here,
+        # with the middleware of the API around it.
+        return await render_error_template(request, "404.html", error=error)
+    return Response({"detail": error.detail}, status_code=error.status)
+```
+
+```html
+{# templates/404.html #}
+{% load i18n %}
+{% get_current_language as LANGUAGE_CODE %}
+<!doctype html>
+<html lang="{{ LANGUAGE_CODE }}">
+  <body>
+    <h1>{% translate "Page not found" %}</h1>
+    <p>{% translate "The page does not exist." %}</p>
+    <a href="{% url 'home' %}">{% translate "Home" %}</a>
+  </body>
+</html>
+```
+
+The formatter must be async, because the helper is async. A `LocaleMiddleware` in the stack activates the language from the path, the cookie or the `Accept-Language` header. To force the language of the first path segment, wrap the call in `translation.override(language)`.
+
+Keep the formatter fast: it runs for each error, and the middleware plus the template cost more than a plain response. If `LocaleMiddleware` is in the stack, it can also turn the rendered 404 into a redirect to the prefixed URL, as it does for any Django 404.
+
 ### Error pages with Django middleware
 
 An error formatter can render a Django template. Use `render_error_template()` to run the Django middleware of an API around the template, as a normal Django view would:

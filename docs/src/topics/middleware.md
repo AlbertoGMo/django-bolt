@@ -363,6 +363,22 @@ api = BoltAPI(django_middleware={
 })
 ```
 
+### Language-prefixed routes
+
+If your Bolt routes start with a language segment (`/{lang}/...`), set `BOLT_LANGUAGE_PREFIX` and include `django_bolt.urls` in your URLconf. See [Routing](routing.md#language-prefixed-routes).
+
+Use `LanguagePrefixMiddleware` in place of Django's `LocaleMiddleware`:
+
+```python
+api = BoltAPI(django_middleware=[
+    "django_bolt.middleware.language.LanguagePrefixMiddleware",
+])
+```
+
+Bolt routes such as `/{lang}/about` match any first segment, so `/xx/about` can serve a page. The middleware checks the prefix against the language-prefixed URLconf. A path with a valid language prefix passes. A flat route that is valid without a prefix also passes, because language prefixes are optional. Every other path redirects to the URL of the negotiated language, if that URL exists. Otherwise the middleware raises `NotFound`, and the error formatter renders the error page. A `POST` or other unsafe method gets the error response without a redirect. Use it instead of `django.middleware.locale.LocaleMiddleware`, not beside it.
+
+Templates can read the active language (`LANGUAGE_CODE`, `LANGUAGE_BIDI`, `LANGUAGES` and `LANGUAGES_BIDI`) with Django's i18n context processor: add `django.template.context_processors.i18n` to the `context_processors` of your template options.
+
 ### Error pages
 
 `render_error_template()` reuses the Django middleware stack of the API for an error page when `middleware=True` (the default). You do not need `get_django_middleware_stack(api)` for that. The helper does not clone the stack; it builds a short chain for the view, so the routes keep their own stack. See [Error pages with Django middleware](error-handling.md#error-pages-with-django-middleware).

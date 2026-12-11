@@ -55,6 +55,7 @@ from .django_loader import (
     get_django_middleware_stack,
     load_django_middleware,
 )
+from .language import LanguagePrefixMiddleware
 from .middleware import (
     BaseMiddleware,
     ErrorHandlerMiddleware,
@@ -94,6 +95,7 @@ __all__ = [
     "LoggingMiddleware",
     "ErrorHandlerMiddleware",
     # Django compatibility
+    "LanguagePrefixMiddleware",
     "DjangoMiddleware",
     "DjangoMiddlewareStack",
     "load_django_middleware",
