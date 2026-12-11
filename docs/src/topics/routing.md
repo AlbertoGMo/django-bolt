@@ -268,7 +268,7 @@ reverse("item-detail", item_id=42)  # unfolded kwargs
 
 `django_bolt.urls.reverse()` passes `urlconf`, `args`, `kwargs`, `query` and `fragment` to `django.urls.reverse()`. Every other keyword argument becomes a route keyword argument.
 
-The trailing slash follows `BoltAPI(trailing_slash=...)` for every route, because the URLconf mirrors the registered path. The bare language root is the one exception: `i18n_patterns()` always adds a slash there, so `reverse()` returns the slash-less form (`/en`) that `"strip"` serves. With `"append"` or `"keep"`, Bolt redirects `/en` to `/en/` with a 308 response.
+The trailing slash follows `BoltAPI(trailing_slash=...)` for every route, because the URLconf mirrors the registered path. The bare language root is the one exception: `i18n_patterns()` always adds a slash there, so `reverse()` returns the slash-less form (`/en`) that `"strip"` serves. With `"append"` or `"keep"`, Bolt redirects `/en` to `/en/` with a 308 response. `reverse_lazy()` and `translate_url()` are also exported from `django_bolt.urls`, with the same root correction.
 
 The URLconf also contains the slash-less root, so `resolve("/en")` and `is_valid_path("/en")` agree with the served URL. The converter accepts only language codes from `LANGUAGES`.
 

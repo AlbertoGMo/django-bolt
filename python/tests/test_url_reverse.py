@@ -24,6 +24,8 @@ from django_bolt import BoltAPI, ViewSet, action
 from django_bolt.checks import language_prefix_check
 from django_bolt.urls import _to_django_route, build_urlpatterns
 from django_bolt.urls import reverse as bolt_reverse
+from django_bolt.urls import reverse_lazy as bolt_reverse_lazy
+from django_bolt.urls import translate_url as bolt_translate_url
 from django_bolt.views import APIView
 
 _urlconf_counter = 0
@@ -430,6 +432,33 @@ def test_language_prefix_translate_url(urlconf_factory):
             assert translate_url("/en/items", "es") == "/es/items"
         with translation.override("es"):
             assert translate_url("/es/items", "en") == "/en/items"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_bolt_translate_url_root(urlconf_factory):
+    """The wrapper translates the bare root, which django.urls.translate_url cannot."""
+    urlconf = urlconf_factory(_localized_api())
+    with override_settings(ROOT_URLCONF=urlconf), translation.override("en"):
+        assert translate_url("/en", "es") == "/en"  # Django's version cannot resolve it
+        assert bolt_translate_url("/en", "es") == "/es"
+        assert bolt_translate_url("/en/", "es") == "/es"
+    with override_settings(ROOT_URLCONF=urlconf), translation.override("es"):
+        assert bolt_translate_url("/es", "en") == "/en"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_bolt_translate_url_keeps_path_and_query(urlconf_factory):
+    urlconf = urlconf_factory(_localized_api())
+    with override_settings(ROOT_URLCONF=urlconf), translation.override("en"):
+        assert bolt_translate_url("/en/items?a=1", "es") == "/es/items?a=1"
+        assert bolt_translate_url("/unknown", "es") == "/unknown"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_bolt_reverse_lazy(urlconf_factory):
+    urlconf = urlconf_factory(_localized_api())
+    with translation.override("es"):
+        assert str(bolt_reverse_lazy("items", urlconf=urlconf)) == "/es/items"
 
 
 @override_settings(**_LANGUAGE_SETTINGS)

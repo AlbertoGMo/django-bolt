@@ -49,6 +49,8 @@ like ``reverse("item-detail", kwargs={"item_id": ...})``. For the bare language 
 removes the trailing slash that ``i18n_patterns()`` adds, so the home route
 reverses to ``"/en"`` as Bolt serves it. The other routes keep the trailing
 slash of their registered path, which comes from ``BoltAPI(trailing_slash=...)``.
+``reverse_lazy()`` and ``translate_url()`` are also exported, with the same
+language-root correction.
 """
 
 from __future__ import annotations
@@ -62,6 +64,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.urls import include, register_converter
 from django.urls import path as _path
 from django.urls import reverse as _django_reverse
+from django.urls import translate_url as _django_translate_url
+from django.utils.functional import lazy
 from django.utils.translation import get_language, get_language_from_path
 
 from django_bolt.management.commands.runbolt import Command as _Runbolt
@@ -148,7 +152,7 @@ def _strip_language_prefix(route: str, prefix: str) -> str:
     return route.removeprefix(f"<{prefix}>").lstrip("/")
 
 
-def _strip_language_root_slash(url: str) -> str:
+def _strip_language_root_slash(url: str, language: str | None = None) -> str:
     """Drop the slash that ``i18n_patterns()`` adds to the bare language root.
 
     The prefix of ``i18n_patterns()`` ends with a slash, so the empty route
@@ -159,7 +163,7 @@ def _strip_language_root_slash(url: str) -> str:
     if getattr(settings, "BOLT_LANGUAGE_PREFIX", None) is None:
         return url
     scheme, netloc, path, query, fragment = urlsplit(url)
-    language = get_language() or settings.LANGUAGE_CODE
+    language = language or get_language() or settings.LANGUAGE_CODE
     if path == f"/{language}/":
         path = path.rstrip("/")
     return urlunsplit((scheme, netloc, path, query, fragment))
@@ -182,6 +186,26 @@ def reverse(viewname, *args, **kwargs) -> str:
             raise TypeError("reverse() got multiple values for 'kwargs'")
         reverse_kwargs["kwargs"] = kwargs
     return _strip_language_root_slash(_django_reverse(viewname, **reverse_kwargs))
+
+
+# The lazy form of ``reverse``, like ``django.urls.reverse_lazy``.
+reverse_lazy = lazy(reverse, str)
+
+
+def translate_url(url: str, lang_code: str) -> str:
+    """Translate the language prefix of ``url`` to ``lang_code``.
+
+    Like ``django.urls.translate_url``, but the bare language root also works.
+    Django cannot resolve ``"/en"`` without its trailing slash, so this function
+    adds the slash before the call and removes it from the result.
+    """
+    parsed = urlsplit(url)
+    language = get_language() or settings.LANGUAGE_CODE
+    path = f"{parsed.path}/" if parsed.path == f"/{language}" else parsed.path
+    translated = _django_translate_url(
+        urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment)), lang_code
+    )
+    return _strip_language_root_slash(translated, lang_code)
 
 
 def _iter_named_routes(api):
