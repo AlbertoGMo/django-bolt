@@ -20,15 +20,49 @@ they exist solely so Django can reverse the names.
 
 Namespaces are opt-in, like Django's ``app_name``: pass ``namespace=`` to a
 ``BoltAPI`` and its routes reverse as ``reverse("<namespace>:<name>")``.
+
+Language prefixes
+-----------------
+Set ``BOLT_LANGUAGE_PREFIX`` to the name of the Bolt path parameter that starts
+a localized route. For example, ``"lang"`` matches ``/{lang}/items``::
+
+    # settings.py
+    BOLT_LANGUAGE_PREFIX = "lang"
+
+This module then removes that first segment from each localized route, and it
+registers the route in ``i18n_patterns()`` with the default language prefixed.
+The other routes stay unchanged. Django's ``reverse()``, ``translate_url()``
+and ``LocaleMiddleware`` then see the language-prefixed structure that Bolt
+serves. This setting needs ``USE_I18N = True``.
+
+Django allows ``i18n_patterns()`` only in the root URLconf. With this setting,
+add the patterns at the root and do not use ``include()``::
+
+    # urls.py
+    from django_bolt.urls import urlpatterns as bolt_urlpatterns
+
+    urlpatterns = [*bolt_urlpatterns, ...]
+
+``reverse()`` in this module delegates to ``django.urls.reverse``. It also
+accepts route kwargs directly, so ``reverse("item-detail", item_id=...)`` works
+like ``reverse("item-detail", kwargs={"item_id": ...})``. For the bare language root it
+removes the trailing slash that ``i18n_patterns()`` adds, so the home route
+reverses to ``"/en"`` as Bolt serves it. The other routes keep the trailing
+slash of their registered path, which comes from ``BoltAPI(trailing_slash=...)``.
 """
 
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit, urlunsplit
 
+from django.conf import settings
+from django.conf.urls.i18n import i18n_patterns
 from django.core.exceptions import ImproperlyConfigured
-from django.urls import include
+from django.urls import include, register_converter
 from django.urls import path as _path
+from django.urls import reverse as _django_reverse
+from django.utils.translation import get_language, get_language_from_path
 
 from django_bolt.management.commands.runbolt import Command as _Runbolt
 
@@ -36,6 +70,42 @@ from django_bolt.management.commands.runbolt import Command as _Runbolt
 # (a catch-all that matches ``/``); the router ignores every other ``:type``, so we
 # map catch-alls to Django's ``path`` converter and leave the rest untyped.
 _PARAM_RE = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
+
+# Arguments of ``django.urls.reverse``. Every other keyword argument is a route
+# keyword argument.
+_REVERSE_KEYWORDS = frozenset({"urlconf", "args", "kwargs", "current_app", "query", "fragment"})
+
+# Characters that cannot be part of a Bolt path parameter name.
+_INVALID_PREFIX_CHARS = frozenset("{}/:")
+
+# The converter of the slash-less language root. It accepts only the codes that
+# Django's language-prefix resolution accepts.
+_LANGUAGE_CONVERTER = "bolt_language"
+
+
+class _LanguageConverter:
+    regex = r"[a-zA-Z]{2,3}(?:-[a-zA-Z]{4})?"
+
+    def to_python(self, value: str) -> str:
+        if not get_language_from_path(f"/{value}/"):
+            raise ValueError(value)
+        return value
+
+    def to_url(self, value: str) -> str:
+        if not get_language_from_path(f"/{value}/"):
+            raise ValueError(value)
+        return value
+
+
+_converter_registered = False
+
+
+def _register_language_converter() -> None:
+    """Register the converter once. Django rejects a second registration."""
+    global _converter_registered
+    if not _converter_registered:
+        register_converter(_LanguageConverter, _LANGUAGE_CONVERTER)
+        _converter_registered = True
 
 
 def _to_django_route(bolt_path: str) -> str:
@@ -50,6 +120,68 @@ def _to_django_route(bolt_path: str) -> str:
 
 def _reverse_only_view(*args, **kwargs):  # pragma: no cover - never invoked
     raise RuntimeError("django_bolt reverse-only view should never be called")
+
+
+def _language_prefix() -> str | None:
+    """Read and validate ``BOLT_LANGUAGE_PREFIX``."""
+    prefix = getattr(settings, "BOLT_LANGUAGE_PREFIX", None)
+    if prefix is None:
+        return None
+    if not isinstance(prefix, str) or not prefix or _INVALID_PREFIX_CHARS.intersection(prefix):
+        raise ImproperlyConfigured(
+            "BOLT_LANGUAGE_PREFIX must be unset or a Bolt path parameter name without '{', '}', '/' or ':', "
+            f"got {prefix!r}."
+        )
+    if not settings.USE_I18N:
+        raise ImproperlyConfigured("BOLT_LANGUAGE_PREFIX needs USE_I18N=True.")
+    return prefix
+
+
+def _is_localized(route: str, prefix: str) -> bool:
+    """Return whether the Django ``route`` starts with the ``<prefix>`` segment."""
+    first, _, _rest = route.partition("/")
+    return first == f"<{prefix}>"
+
+
+def _strip_language_prefix(route: str, prefix: str) -> str:
+    """Remove the leading ``<prefix>`` segment from the Django ``route``."""
+    return route.removeprefix(f"<{prefix}>").lstrip("/")
+
+
+def _strip_language_root_slash(url: str) -> str:
+    """Drop the slash that ``i18n_patterns()`` adds to the bare language root.
+
+    The prefix of ``i18n_patterns()`` ends with a slash, so the empty route
+    reverses to ``"/en/"``. Bolt serves the root as ``"/en"``, unless the API
+    appends a trailing slash. A route with a registered trailing slash keeps it,
+    because only the bare root is corrected here.
+    """
+    if getattr(settings, "BOLT_LANGUAGE_PREFIX", None) is None:
+        return url
+    scheme, netloc, path, query, fragment = urlsplit(url)
+    language = get_language() or settings.LANGUAGE_CODE
+    if path == f"/{language}/":
+        path = path.rstrip("/")
+    return urlunsplit((scheme, netloc, path, query, fragment))
+
+
+def reverse(viewname, *args, **kwargs) -> str:
+    """Reverse ``viewname`` and correct the trailing slash of the language root.
+
+    Passes ``urlconf``, ``args``, ``kwargs``, ``current_app``, ``query`` and
+    ``fragment`` to ``django.urls.reverse``. Every other keyword argument
+    becomes a route keyword argument.
+    """
+    reverse_kwargs = {key: kwargs.pop(key) for key in tuple(kwargs) if key in _REVERSE_KEYWORDS}
+    if args:
+        if "args" in reverse_kwargs:
+            raise TypeError("reverse() got multiple values for 'args'")
+        reverse_kwargs["args"] = args
+    if kwargs:
+        if "kwargs" in reverse_kwargs:
+            raise TypeError("reverse() got multiple values for 'kwargs'")
+        reverse_kwargs["kwargs"] = kwargs
+    return _strip_language_root_slash(_django_reverse(viewname, **reverse_kwargs))
 
 
 def _iter_named_routes(api):
@@ -72,6 +204,11 @@ def build_urlpatterns(api) -> list:
     ``include`` with an ``app_name``. Identical targets (e.g. several methods on
     one path) are deduped, an explicit name wins over a derived one, and two
     explicit names mapping to different paths are a configuration error.
+
+    With ``BOLT_LANGUAGE_PREFIX`` set, routes that start with that parameter are
+    gathered in ``i18n_patterns()`` after the parameter is removed. A localized
+    root route also gets a real slash-less pattern, so ``resolve()`` and
+    ``is_valid_path()`` accept ``"/en"`` as Bolt serves it.
     """
     # (namespace, name) -> (route, explicit). Resolve priority/collisions here.
     chosen: dict[tuple[str, str], tuple[str, bool]] = {}
@@ -90,15 +227,43 @@ def build_urlpatterns(api) -> list:
         if explicit and not prev_explicit:
             chosen[key] = (route, True)
 
+    prefix = _language_prefix()
+    if prefix is not None:
+        _register_language_converter()
     flat: list = []
     namespaced: dict[str, list] = {}
+    localized_flat: list = []
+    localized_namespaced: dict[str, list] = {}
     for (namespace, name), (route, _explicit) in chosen.items():
-        pattern = _path(route, _reverse_only_view, name=name)
-        (namespaced.setdefault(namespace, []) if namespace else flat).append(pattern)
+        localized = prefix is not None and _is_localized(route, prefix)
+        if not localized:
+            (namespaced.setdefault(namespace, []) if namespace else flat).append(
+                _path(route, _reverse_only_view, name=name)
+            )
+            continue
+        stripped = _strip_language_prefix(route, prefix)
+        (localized_namespaced.setdefault(namespace, []) if namespace else localized_flat).append(
+            _path(stripped, _reverse_only_view, name=name)
+        )
+        if stripped == "" and not namespace:
+            # The i18n root only matches "/en/". Add the real "/en" pattern, so
+            # resolve() and is_valid_path() agree with the served URL. The
+            # pattern needs the language keyword, so reverse() without it
+            # still picks the i18n pattern. A namespaced root has no twin: a
+            # second include with the same namespace hides the i18n pattern
+            # from reverse().
+            twin = _path(f"<{_LANGUAGE_CONVERTER}:{prefix}>", _reverse_only_view, name=name)
+            flat.append(twin)
 
     urlpatterns = list(flat)
     for namespace, patterns in namespaced.items():
         urlpatterns.append(_path("", include((patterns, namespace))))
+
+    localized = list(localized_flat)
+    for namespace, patterns in localized_namespaced.items():
+        localized.append(_path("", include((patterns, namespace))))
+    if localized:
+        urlpatterns.extend(i18n_patterns(*localized, prefix_default_language=True))
     return urlpatterns
 
 

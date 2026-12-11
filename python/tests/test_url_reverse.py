@@ -13,12 +13,17 @@ import sys
 import types
 
 import pytest
+from django.conf.urls.i18n import i18n_patterns
 from django.core.exceptions import ImproperlyConfigured
-from django.urls import NoReverseMatch
+from django.test import override_settings
+from django.urls import NoReverseMatch, URLResolver, is_valid_path, path, resolve, translate_url
 from django.urls import reverse as django_reverse
+from django.utils import translation
 
 from django_bolt import BoltAPI, ViewSet, action
+from django_bolt.checks import language_prefix_check
 from django_bolt.urls import _to_django_route, build_urlpatterns
+from django_bolt.urls import reverse as bolt_reverse
 from django_bolt.views import APIView
 
 _urlconf_counter = 0
@@ -322,3 +327,279 @@ def test_explicit_name_overrides_derived_collision(urlconf_factory):
 
     urlconf = urlconf_factory(api)
     assert django_reverse("thing", urlconf=urlconf) == "/explicit"
+
+
+# --- Language-prefixed routes ---------------------------------------------
+
+_LANGUAGE_SETTINGS = {
+    "BOLT_LANGUAGE_PREFIX": "lang",
+    "LANGUAGE_CODE": "en",
+    "LANGUAGES": [("en", "English"), ("es", "Spanish")],
+}
+
+
+def _localized_api() -> BoltAPI:
+    """An API with localized and regular routes."""
+    api = BoltAPI()
+
+    @api.get("/{lang}", name="home")
+    def home(lang: str):
+        return {}
+
+    @api.get("/{lang}/items", name="items")
+    def items(lang: str):
+        return {}
+
+    @api.get("/health", name="health")
+    def health():
+        return {}
+
+    @api.get("/items/{lang}", name="items_by_lang")
+    def items_by_lang(lang: str):
+        return {}
+
+    return api
+
+
+def _ping_api() -> BoltAPI:
+    api = BoltAPI()
+
+    @api.get("/ping", name="ping")
+    def ping():
+        return {}
+
+    return api
+
+
+def test_no_language_prefix_keeps_patterns_flat(urlconf_factory):
+    """Without the setting, the patterns are unchanged and have no i18n resolver."""
+    urlconf = urlconf_factory(_localized_api())
+    patterns = sys.modules[urlconf].urlpatterns
+    assert patterns
+    assert all(not isinstance(pattern, URLResolver) for pattern in patterns)
+    assert django_reverse("items", urlconf=urlconf, kwargs={"lang": "en"}) == "/en/items"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_wraps_localized_routes_in_i18n_resolver(urlconf_factory):
+    urlconf = urlconf_factory(_localized_api())
+    patterns = sys.modules[urlconf].urlpatterns
+    assert isinstance(patterns[-1], URLResolver)
+    assert all(not isinstance(pattern, URLResolver) for pattern in patterns[:-1])
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_localizes_only_the_first_segment(urlconf_factory):
+    urlconf = urlconf_factory(_localized_api())
+    with translation.override("es"):
+        assert bolt_reverse("items", urlconf=urlconf) == "/es/items"
+        assert bolt_reverse("health", urlconf=urlconf) == "/health"
+        # {lang} is not the first segment, so it stays a normal path parameter.
+        assert bolt_reverse("items_by_lang", urlconf=urlconf, lang="es") == "/items/es"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_default_language_is_prefixed(urlconf_factory):
+    """prefix_default_language=True gives the default language a prefix too."""
+    urlconf = urlconf_factory(_localized_api())
+    with translation.override("en"):
+        assert bolt_reverse("items", urlconf=urlconf) == "/en/items"
+    with translation.override("es"):
+        assert bolt_reverse("items", urlconf=urlconf) == "/es/items"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_home_strips_trailing_slash(urlconf_factory):
+    """i18n_patterns makes the empty route "/en/"; Bolt serves "/en"."""
+    urlconf = urlconf_factory(_localized_api())
+    with translation.override("en"):
+        assert django_reverse("home", urlconf=urlconf) == "/en/"
+        assert bolt_reverse("home", urlconf=urlconf) == "/en"
+    with translation.override("es"):
+        assert django_reverse("home", urlconf=urlconf) == "/es/"
+        assert bolt_reverse("home", urlconf=urlconf) == "/es"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_translate_url(urlconf_factory):
+    urlconf = urlconf_factory(_localized_api())
+    with override_settings(ROOT_URLCONF=urlconf):
+        # translate_url resolves the path in the active language, then reverses
+        # it in the target language.
+        with translation.override("en"):
+            assert translate_url("/en/items", "es") == "/es/items"
+        with translation.override("es"):
+            assert translate_url("/es/items", "en") == "/en/items"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_namespaced(urlconf_factory):
+    api = BoltAPI(namespace="items")
+
+    @api.get("/{lang}/items/{id}", name="detail")
+    def detail(lang: str, id: int):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    with translation.override("es"):
+        assert bolt_reverse("items:detail", urlconf=urlconf, id=5) == "/es/items/5"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_prefix_catch_all(urlconf_factory):
+    api = BoltAPI()
+
+    @api.get("/{lang}/files/{path:path}", name="serve_file")
+    def serve_file(lang: str, path: str):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    with translation.override("en"):
+        assert bolt_reverse("serve_file", urlconf=urlconf, path="a/b/c.txt") == "/en/files/a/b/c.txt"
+
+
+@pytest.mark.parametrize("value", [True, "", "bad/name", "bad{name}", "bad:name", 3])
+def test_invalid_language_prefix_raises(value):
+    with override_settings(BOLT_LANGUAGE_PREFIX=value), pytest.raises(ImproperlyConfigured):
+        build_urlpatterns(_ping_api())
+
+
+def test_language_prefix_needs_use_i18n():
+    with override_settings(BOLT_LANGUAGE_PREFIX="lang", USE_I18N=False), pytest.raises(ImproperlyConfigured):
+        build_urlpatterns(_ping_api())
+
+
+def test_language_root_keeps_slash_without_setting(urlconf_factory):
+    """Without BOLT_LANGUAGE_PREFIX, reverse() does not correct a "/en/" route."""
+    api = BoltAPI(trailing_slash="keep")
+
+    @api.get("/{lang}/", name="lang_root")
+    def lang_root(lang: str):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    assert bolt_reverse("lang_root", urlconf=urlconf, lang="en") == "/en/"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_registered_trailing_slash_is_kept(urlconf_factory):
+    """The trailing slash of a route comes from BoltAPI(trailing_slash=...)."""
+    api = BoltAPI(trailing_slash="keep")
+
+    @api.get("/{lang}/items/", name="items")
+    def items(lang: str):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    with translation.override("en"):
+        assert bolt_reverse("items", urlconf=urlconf) == "/en/items/"
+
+
+def test_bolt_reverse_unfolded_kwargs(urlconf_factory):
+    api = BoltAPI()
+
+    @api.get("/missions/{id}", name="get_mission")
+    def get_mission(id: int):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    assert bolt_reverse("get_mission", urlconf=urlconf, id=5) == "/missions/5"
+
+
+def test_bolt_reverse_query_and_fragment(urlconf_factory):
+    api = BoltAPI()
+
+    @api.get("/missions/{id}", name="get_mission")
+    def get_mission(id: int):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    url = bolt_reverse("get_mission", urlconf=urlconf, kwargs={"id": 5}, query={"a": "1"}, fragment="top")
+    assert url == "/missions/5?a=1#top"
+
+
+def test_bolt_reverse_rejects_duplicate_args(urlconf_factory):
+    urlconf = urlconf_factory(_ping_api())
+    with pytest.raises(TypeError):
+        bolt_reverse("ping", "positional", urlconf=urlconf, args=[1])
+
+
+def test_bolt_reverse_rejects_duplicate_kwargs(urlconf_factory):
+    urlconf = urlconf_factory(_ping_api())
+    with pytest.raises(TypeError):
+        bolt_reverse("ping", urlconf=urlconf, kwargs={"id": 5}, id=5)
+
+
+# --- Slash-less language root ---------------------------------------------
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_root_resolves_without_slash(urlconf_factory):
+    """The i18n root only matches "/en/"; the real "/en" pattern also exists."""
+    urlconf = urlconf_factory(_localized_api())
+    assert resolve("/en", urlconf=urlconf).url_name == "home"
+    assert resolve("/es", urlconf=urlconf).url_name == "home"
+    assert is_valid_path("/en", urlconf=urlconf)
+    assert is_valid_path("/en/", urlconf=urlconf)
+    assert not is_valid_path("/xx", urlconf=urlconf)
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_root_reverse_prefers_i18n_pattern(urlconf_factory):
+    """reverse() without a language kwarg must keep the i18n pattern."""
+    urlconf = urlconf_factory(_localized_api())
+    with translation.override("es"):
+        assert django_reverse("home", urlconf=urlconf) == "/es/"
+        assert django_reverse("home", urlconf=urlconf, kwargs={"lang": "en"}) == "/en"
+
+
+@override_settings(**_LANGUAGE_SETTINGS)
+def test_language_root_namespaced_needs_slash(urlconf_factory):
+    """A namespaced root has no slash-less twin.
+
+    A second include with the same instance namespace would hide the i18n
+    pattern from reverse(), so the twin exists for flat roots only.
+    """
+    api = BoltAPI(namespace="shop")
+
+    @api.get("/{lang}", name="home")
+    def home(lang: str):
+        return {}
+
+    urlconf = urlconf_factory(api)
+    assert resolve("/en/", urlconf=urlconf).namespace == "shop"
+    assert not is_valid_path("/en", urlconf=urlconf)
+    with translation.override("en"):
+        assert django_reverse("shop:home", urlconf=urlconf) == "/en/"
+
+
+# --- prefix_default_language=False is rejected ----------------------------
+
+
+def _i18n_urlconf(prefix_default_language: bool) -> str:
+    global _urlconf_counter
+    _urlconf_counter += 1
+    name = f"tests._tmp_bolt_i18n_urlconf_{_urlconf_counter}"
+    mod = types.ModuleType(name)
+    mod.urlpatterns = i18n_patterns(path("x/", lambda _request: None), prefix_default_language=prefix_default_language)
+    sys.modules[name] = mod
+    return name
+
+
+def test_prefix_default_language_false_is_an_error():
+    urlconf = _i18n_urlconf(False)
+    with override_settings(BOLT_LANGUAGE_PREFIX="lang", ROOT_URLCONF=urlconf):
+        errors = language_prefix_check(None)
+    assert [error.id for error in errors] == ["django_bolt.E001"]
+
+
+def test_prefix_default_language_true_is_fine():
+    urlconf = _i18n_urlconf(True)
+    with override_settings(BOLT_LANGUAGE_PREFIX="lang", ROOT_URLCONF=urlconf):
+        assert language_prefix_check(None) == []
+
+
+def test_language_prefix_check_without_setting():
+    urlconf = _i18n_urlconf(False)
+    with override_settings(ROOT_URLCONF=urlconf):
+        assert language_prefix_check(None) == []

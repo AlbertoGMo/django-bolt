@@ -158,6 +158,18 @@ urlpatterns = [
 
 This contributes a **reverse-only** entry for every named Bolt route. The registered views never run (Bolt still serves these paths in Rust) — they exist purely so Django can reverse the names.
 
+Django allows `i18n_patterns()` only in the root URLconf. When `BOLT_LANGUAGE_PREFIX` is set, put the patterns at the root instead of an include:
+
+```python
+# urls.py
+from django_bolt.urls import urlpatterns as bolt_urlpatterns
+
+urlpatterns = [
+    *bolt_urlpatterns,
+    # ... your other patterns
+]
+```
+
 ### Naming a route
 
 Pass `name=` to any route decorator:
@@ -233,6 +245,43 @@ Names are resolved when the urlpatterns are built:
 - Several methods on one path share a name and are deduped (no error).
 - An explicit `name=` wins over a derived name with the same key.
 - Two **explicit** names mapping to different paths raise `ImproperlyConfigured`.
+
+### Language-prefixed routes
+
+If each localized route starts with a language segment, for example `/{lang}/items`, set `BOLT_LANGUAGE_PREFIX` to the name of that path parameter:
+
+```python
+# settings.py
+BOLT_LANGUAGE_PREFIX = "lang"
+```
+
+`django_bolt.urls` then removes the first segment from each route that starts with `{lang}`, and it registers the route in Django's `i18n_patterns()` with `prefix_default_language=True`. The other routes stay unchanged. Django's `reverse()`, `translate_url()` and `LocaleMiddleware` then see the language-prefixed structure that Bolt serves. This setting needs `USE_I18N = True`.
+
+Use `reverse()` from `django_bolt.urls` to get the URL that Bolt serves:
+
+```python
+from django_bolt.urls import reverse
+
+reverse("items")  # "/en/items" when English is active
+reverse("item-detail", item_id=42)  # unfolded kwargs
+```
+
+`django_bolt.urls.reverse()` passes `urlconf`, `args`, `kwargs`, `query` and `fragment` to `django.urls.reverse()`. Every other keyword argument becomes a route keyword argument.
+
+The trailing slash follows `BoltAPI(trailing_slash=...)` for every route, because the URLconf mirrors the registered path. The bare language root is the one exception: `i18n_patterns()` always adds a slash there, so `reverse()` returns the slash-less form (`/en`) that `"strip"` serves. With `"append"` or `"keep"`, Bolt redirects `/en` to `/en/` with a 308 response.
+
+The URLconf also contains the slash-less root, so `resolve("/en")` and `is_valid_path("/en")` agree with the served URL. The converter accepts only language codes from `LANGUAGES`.
+
+`translate_url()` also handles the bare root, which Django's version cannot resolve:
+
+```python
+from django_bolt.urls import translate_url
+
+translate_url("/en/items", "es")  # "/es/items"
+translate_url("/en", "es")        # "/es" - django.urls.translate_url returns "/en"
+```
+
+`prefix_default_language=False` is not supported, because Bolt routes always contain the language segment. A system check reports it as `django_bolt.E001`.
 
 ## Sync handlers
 
