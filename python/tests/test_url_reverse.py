@@ -9,8 +9,12 @@ that ``django_bolt.urls`` contributes to ``ROOT_URLCONF`` so Django's native
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+import textwrap
 import types
+from pathlib import Path
 
 import pytest
 from django.conf.urls.i18n import i18n_patterns
@@ -20,6 +24,7 @@ from django.urls import NoReverseMatch, URLResolver, is_valid_path, path, resolv
 from django.urls import reverse as django_reverse
 from django.utils import translation
 
+import django_bolt.urls as urls_module
 from django_bolt import BoltAPI, ViewSet, action
 from django_bolt.checks import language_prefix_check
 from django_bolt.urls import _to_django_route, build_urlpatterns
@@ -86,6 +91,103 @@ def urlconf_factory():
 )
 def test_to_django_route(bolt_path, expected):
     assert _to_django_route(bolt_path) == expected
+
+
+# --- Import behavior ------------------------------------------------------
+
+_PYTHON_DIR = Path(__file__).resolve().parents[1]
+
+
+def test_api_importing_urls_helpers_does_not_autodiscover():
+    """An API module may import django_bolt.urls helpers while it imports.
+
+    Regression: urlpatterns was built at import time, so the helper import
+    re-imported the API module before ``api`` existed (CommandError).
+    """
+    script = textwrap.dedent(
+        """
+        import django
+        from django.conf import settings
+
+        settings.configure(
+            DEBUG=True,
+            SECRET_KEY="test",
+            ALLOWED_HOSTS=["*"],
+            INSTALLED_APPS=[],
+            BOLT_API=["tests.urls_circular_api:api"],
+            USE_I18N=True,
+            LANGUAGE_CODE="en",
+        )
+        django.setup()
+
+        from tests.urls_circular_api import api
+
+        assert api._routes, "the API registered its route"
+        """
+    )
+    pythonpath = os.pathsep.join(filter(None, [str(_PYTHON_DIR), os.environ.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": pythonpath},
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_urlpatterns_requested_during_api_import_is_not_cached():
+    """An API may read urlpatterns while it imports; the URLconf builds later.
+
+    Regression: autodiscovery re-imported the API module and raised
+    CommandError for the missing ``api`` attribute.
+    """
+    script = textwrap.dedent(
+        """
+        import django
+        from django.conf import settings
+
+        settings.configure(
+            DEBUG=True,
+            SECRET_KEY="test",
+            ALLOWED_HOSTS=["*"],
+            INSTALLED_APPS=[],
+            BOLT_API=["tests.urls_partial_api:api"],
+            USE_I18N=True,
+            LANGUAGE_CODE="en",
+        )
+        django.setup()
+
+        from tests.urls_partial_api import PATTERNS_AT_IMPORT, api
+
+        import django_bolt.urls
+
+        assert api._routes, "the API registered its route"
+        assert PATTERNS_AT_IMPORT == [], "the partial URLconf is empty"
+        assert django_bolt.urls.urlpatterns, "the URLconf builds after the import"
+        """
+    )
+    pythonpath = os.pathsep.join(filter(None, [str(_PYTHON_DIR), os.environ.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": pythonpath},
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_urlpatterns_is_built_once_and_cached(monkeypatch):
+    """The module builds urlpatterns on first access and caches the result."""
+    builds = []
+    sentinel = ["pattern"]
+    monkeypatch.setattr(urls_module, "_urlpatterns", None)
+    monkeypatch.setattr(urls_module, "_discover_urlpatterns", lambda: builds.append(1) or sentinel)
+
+    assert urls_module.urlpatterns is sentinel
+    assert urls_module.urlpatterns is sentinel
+    assert len(builds) == 1
 
 
 # --- Name derivation ------------------------------------------------------

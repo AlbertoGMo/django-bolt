@@ -56,6 +56,7 @@ language-root correction.
 from __future__ import annotations
 
 import re
+import sys
 from urllib.parse import urlsplit, urlunsplit
 
 from django.conf import settings
@@ -300,4 +301,33 @@ def _discover_urlpatterns() -> list:
     return build_urlpatterns(command.merge_apis(apis))
 
 
-urlpatterns = _discover_urlpatterns()
+_urlpatterns: list | None = None
+
+
+def _api_import_in_progress() -> bool:
+    """Return whether a module in ``BOLT_API`` is still importing."""
+    for entry in getattr(settings, "BOLT_API", None) or ():
+        module = sys.modules.get(entry.partition(":")[0])
+        if module is not None and getattr(getattr(module, "__spec__", None), "_initializing", False):
+            return True
+    return False
+
+
+def __getattr__(name: str) -> list:
+    """Build ``urlpatterns`` on first access (PEP 562).
+
+    Importing this module must not run autodiscovery: an API module imports
+    ``reverse`` from it while that API module imports, and autodiscovery would
+    import the API module back.
+    """
+    global _urlpatterns
+    if name == "urlpatterns":
+        if _urlpatterns is None:
+            if _api_import_in_progress():
+                # An API module asked for the URLconf while autodiscovery was
+                # importing it. It has no patterns yet, and caching them would
+                # keep the incomplete URLconf forever.
+                return []
+            _urlpatterns = _discover_urlpatterns()
+        return _urlpatterns
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
