@@ -18,6 +18,7 @@ from django.urls import URLResolver
 from django.utils.translation import get_language_from_path
 
 from django_bolt import BoltAPI
+from django_bolt.openapi import OpenAPIConfig
 from django_bolt.responses import Response
 from django_bolt.shortcuts import render_error_template
 from django_bolt.testing import TestClient
@@ -58,19 +59,23 @@ def _urlconf(
     prefix_default_language: bool,
 ) -> str:
     """Build the reverse-only urlconf of ``api`` and register it as a module."""
+    patterns = build_urlpatterns(api)
+    if language_prefix is None or prefix_default_language:
+        return _register_urlconf(patterns)
+    # django_bolt.urls always prefixes the default language. Rebuild the
+    # resolver with the other configuration to document that limit.
+    flat = [pattern for pattern in patterns if not isinstance(pattern, URLResolver)]
+    resolver = next(pattern for pattern in patterns if isinstance(pattern, URLResolver))
+    return _register_urlconf([*flat, *i18n_patterns(*resolver.url_patterns, prefix_default_language=False)])
+
+
+def _register_urlconf(patterns) -> str:
+    """Register ``patterns`` as the urlpatterns of a new module and return its name."""
     global _urlconf_counter
     _urlconf_counter += 1
     name = f"tests._tmp_language_middleware_{_urlconf_counter}"
     mod = types.ModuleType(name)
-    patterns = build_urlpatterns(api)
-    if language_prefix is None or prefix_default_language:
-        mod.urlpatterns = patterns
-    else:
-        # django_bolt.urls always prefixes the default language. Rebuild the
-        # resolver with the other configuration to document that limit.
-        flat = [pattern for pattern in patterns if not isinstance(pattern, URLResolver)]
-        resolver = next(pattern for pattern in patterns if isinstance(pattern, URLResolver))
-        mod.urlpatterns = [*flat, *i18n_patterns(*resolver.url_patterns, prefix_default_language=False)]
+    mod.urlpatterns = patterns
     sys.modules[name] = mod
     return name
 
@@ -210,3 +215,29 @@ def test_error_formatter_renders_template_with_middleware():
         response = client.get("/missing/deep")
     assert response.status_code == 404
     assert response.text == "<h1>Not found</h1>"
+
+
+def _openapi_api() -> BoltAPI:
+    """An API with localized routes and the OpenAPI docs routes."""
+    api = BoltAPI(
+        django_middleware=_MIDDLEWARE,
+        openapi_config=OpenAPIConfig(title="Test API", version="1.0.0", path="/docs"),
+    )
+
+    @api.get("/{lang}/about", name="about")
+    async def about(lang: str):
+        return {"route": "about", "lang": lang}
+
+    api._register_openapi_routes()
+    return api
+
+
+def test_openapi_routes_pass_the_language_middleware():
+    """The docs routes resolve, so the middleware does not reject them."""
+    with _client_for(_openapi_api()) as client:
+        root = client.get("/docs", follow_redirects=False)
+        schema = client.get("/docs/openapi.json")
+        redoc = client.get("/docs/redoc")
+    assert root.status_code == 200
+    assert schema.status_code == 200
+    assert redoc.status_code == 200

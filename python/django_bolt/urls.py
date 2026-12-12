@@ -289,7 +289,32 @@ def build_urlpatterns(api) -> list:
         localized.append(_path("", include((patterns, namespace))))
     if localized:
         urlpatterns.extend(i18n_patterns(*localized, prefix_default_language=True))
+    urlpatterns.extend(_openapi_patterns(api))
     return urlpatterns
+
+
+def _openapi_patterns(api) -> list:
+    """Mirror the registered OpenAPI routes as flat, unnamed patterns.
+
+    Docs routes are absolute paths (``_skip_prefix``), so they stay outside
+    ``i18n_patterns()``. Their handler names repeat (every UI plugin handler is
+    ``ui_handler``), so the patterns are mirrored by path, not by name.
+    """
+    config = getattr(api, "_openapi_config", None)
+    if config is None or not config.enabled:
+        return []
+    prefix = config.path.rstrip("/")
+    patterns: list = []
+    seen: set[str] = set()
+    for _method, full_path, _handler_id, _fn in api._routes:
+        if prefix and full_path != prefix and not full_path.startswith(f"{prefix}/"):
+            continue
+        route = _to_django_route(full_path)
+        if route in seen:
+            continue
+        seen.add(route)
+        patterns.append(_path(route, _reverse_only_view))
+    return patterns
 
 
 def _discover_urlpatterns() -> list:
@@ -298,7 +323,23 @@ def _discover_urlpatterns() -> list:
     apis = command.autodiscover_apis()
     if not apis:
         return []
-    return build_urlpatterns(command.merge_apis(apis))
+    merged = command.merge_apis(apis)
+    _register_docs_routes(merged, apis)
+    return build_urlpatterns(merged)
+
+
+def _register_docs_routes(merged, apis) -> None:
+    """Register the OpenAPI routes on ``merged``, like ``runbolt`` does.
+
+    The first API with an OpenAPI config decides, as in ``runbolt``: a disabled
+    config keeps the docs routes out of the project.
+    """
+    for _api_path, api in apis:
+        if api._openapi_config:
+            if api._openapi_config.enabled:
+                merged._openapi_config = api._openapi_config
+                merged._register_openapi_routes()
+            return
 
 
 _urlpatterns: list | None = None

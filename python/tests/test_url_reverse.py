@@ -734,3 +734,33 @@ def test_language_prefix_check_without_setting():
     urlconf = _i18n_urlconf(False)
     with override_settings(ROOT_URLCONF=urlconf):
         assert language_prefix_check(None) == []
+
+
+# --- OpenAPI docs routes --------------------------------------------------
+
+_OPENAPI_SETTINGS = {**_LANGUAGE_SETTINGS, "BOLT_API": ["tests.openapi_docs_api:api"]}
+
+
+def _patterns_urlconf(patterns) -> str:
+    global _urlconf_counter
+    _urlconf_counter += 1
+    name = f"tests._tmp_bolt_patterns_urlconf_{_urlconf_counter}"
+    mod = types.ModuleType(name)
+    mod.urlpatterns = patterns
+    sys.modules[name] = mod
+    return name
+
+
+@override_settings(**_OPENAPI_SETTINGS)
+def test_openapi_routes_are_mirrored_with_language_prefix():
+    """Every docs route the registrar serves is a valid path, outside i18n."""
+    urlconf = _patterns_urlconf(urls_module._discover_urlpatterns())
+    for docs_path in ("/docs", "/docs/openapi.json", "/docs/openapi.yaml", "/docs/redoc", "/docs/scalar"):
+        assert is_valid_path(docs_path, urlconf), docs_path
+
+
+@override_settings(**{**_LANGUAGE_SETTINGS, "BOLT_API": ["tests.openapi_docs_api:disabled_api"]})
+def test_disabled_openapi_adds_no_docs_patterns():
+    urlconf = _patterns_urlconf(urls_module._discover_urlpatterns())
+    assert not is_valid_path("/docs", urlconf)
+    assert not is_valid_path("/docs/openapi.json", urlconf)
