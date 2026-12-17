@@ -78,9 +78,13 @@ pub fn format_cookie(c: &CookieData) -> Option<String> {
         return None;
     }
 
-    // Build cookie using the cookie crate
-    let mut cookie =
-        Cookie::build((c.name.as_str(), quote_cookie_value(&c.value))).path(c.path.as_str());
+    // Build cookie using the cookie crate. An empty path means that Django set
+    // no Path attribute: omit it too, so the browser applies the default
+    // directory scope, as it does with Django's own Set-Cookie.
+    let mut cookie = Cookie::build((c.name.as_str(), quote_cookie_value(&c.value)));
+    if !c.path.is_empty() {
+        cookie = cookie.path(c.path.as_str());
+    }
 
     // Max-Age (validate non-negative)
     if let Some(max_age) = c.max_age {

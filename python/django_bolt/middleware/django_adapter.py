@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import io
+import threading
 from asyncio.events import _get_running_loop
 from collections.abc import Callable
 from functools import partial
@@ -29,6 +30,7 @@ import msgspec
 from .. import async_orm
 from .._core import RequestLane, populate_response_cookies
 from .._template_response import DJANGO_HOOKS, HOOK_ERROR_ATTR, render_template_response
+from .._view_context import _formatter_inside_chain, mark_request_synced
 from ..concurrency import drive_on_lane, in_lane_mode, run_orm_blocking
 from ..exceptions import HTTPException, ValidationException
 from ..middleware_response import (
@@ -179,6 +181,36 @@ if TYPE_CHECKING:
 # This allows middleware instances to be created once at startup while
 # still having access to the correct call_next at request time
 _request_context: contextvars.ContextVar[dict] = contextvars.ContextVar("_django_middleware_request_context")
+
+# A view that one call runs instead of the handler bound to the stack. The
+# error formatter uses it to run its page through the middleware, and it is a
+# context variable because requests of one API share the stack instance.
+_VIEW_OVERRIDE: contextvars.ContextVar[Callable | None] = contextvars.ContextVar(
+    "_django_middleware_view_override", default=None
+)
+
+
+def _current_view(middleware: Any) -> Callable:
+    """The view of this call: the per-call override, or the bound handler."""
+    view = _VIEW_OVERRIDE.get()
+    return middleware.get_response if view is None else view
+
+
+def live_django_request() -> Any | None:
+    """The Django request of the innermost middleware chain that is live, or None.
+
+    A hook-based chain publishes it in ``DJANGO_HOOKS``, and a chain of
+    ``__call__`` middleware in ``_request_context``. A nested chain publishes
+    its own request in ``DJANGO_HOOKS``, so it wins.
+    """
+    layer = DJANGO_HOOKS.get()
+    if layer is not None:
+        return layer[1]
+    try:
+        return _request_context.get()["django_request"]
+    except (LookupError, KeyError):
+        return None
+
 
 _PRESERVED_BODY_ATTR = "_bolt_preserved_body"
 _PRESERVED_BODY_KIND_ATTR = "_bolt_preserved_body_kind"
@@ -342,6 +374,7 @@ class DjangoMiddleware:
         "_allow_loop_reads_with_lane",
         "_is_djdt",
         "_direct_loop_hooks",  # (process_request, process_response, response_may_block, response_async, get_response_bridge)
+        "_chain_lock",  # Serializes the first init of get_response, even when APIs share the wrapper
     )
 
     def __init__(self, middleware_class_or_get_response: type | str | Callable, **init_kwargs: Any):
@@ -380,6 +413,7 @@ class DjangoMiddleware:
 
         self.init_kwargs = init_kwargs
         self.get_response = None
+        self._chain_lock = threading.Lock()
         self._middleware_instance = None
         self._middleware_is_async = None
         self._sync_call_override = False
@@ -444,7 +478,7 @@ class DjangoMiddleware:
 
             # Await the async get_response directly - no bridging needed
             try:
-                bolt_resp = await self.get_response(bolt_request)
+                bolt_resp = await _current_view(self)(bolt_request)
             except Exception as exc:
                 return await _answer_exception(bolt_request, exc)
             return _to_django_response(bolt_resp)
@@ -541,7 +575,7 @@ class DjangoMiddleware:
                     # process_view can set request attributes for the handler.
                     _sync_request_attributes(django_request, bolt_request)
                 try:
-                    bolt_resp = drive_on_lane(self.get_response(bolt_request))
+                    bolt_resp = drive_on_lane(_current_view(self)(bolt_request))
                 except Exception as exc:
                     return _answer_exception_sync(bolt_request, exc)
                 return _to_django_response(bolt_resp)
@@ -730,7 +764,11 @@ def _answer_exception_sync(request: Request, exception: Exception) -> HttpRespon
                 response = raw(django_request, exception)
                 if response is not None:
                     return _render_view_response(response)
-    return _to_django_response(_error_response(request, exception))
+    token = _formatter_inside_chain.set(True)
+    try:
+        return _to_django_response(_error_response(request, exception))
+    finally:
+        _formatter_inside_chain.reset(token)
 
 
 async def _answer_exception(request: Request, exception: Exception) -> HttpResponse:
@@ -748,10 +786,18 @@ async def _answer_exception(request: Request, exception: Exception) -> HttpRespo
                 if response is not None:
                     return _render_view_response(response)
     # An async formatter that can suspend is awaited here. On a lane, its sync call waits.
-    on_loop = request.state["_route_meta"]["_chain_error_response_on_loop"]
-    if on_loop is None or in_lane_mode():
-        return _to_django_response(_error_response(request, exception))
-    return _to_django_response(await on_loop(exception, request))
+    meta = request.state.get("_route_meta")
+    if meta is None:
+        # No route metadata: see _error_response.
+        raise exception
+    on_loop = meta["_chain_error_response_on_loop"]
+    token = _formatter_inside_chain.set(True)
+    try:
+        if on_loop is None or in_lane_mode():
+            return _to_django_response(_error_response(request, exception))
+        return _to_django_response(await on_loop(exception, request))
+    finally:
+        _formatter_inside_chain.reset(token)
 
 
 def _error_response(request: Request, exception: Exception) -> MiddlewareResponse:
@@ -761,7 +807,13 @@ def _error_response(request: Request, exception: Exception) -> MiddlewareRespons
     ``process_response`` of each middleware gets it, for example to save the
     session or to add a header. This call does not suspend, so it stays on a lane.
     """
-    return request.state["_route_meta"]["_chain_error_response"](exception, request)
+    meta = request.state.get("_route_meta")
+    if meta is None:
+        # No route metadata, so no API error response exists for this request
+        # (an error-page chain over a Rust answer). The chain that started the
+        # error page answers its failure with its own default response.
+        raise exception
+    return meta["_chain_error_response"](exception, request)
 
 
 def _view_callback(request: Request) -> Callable | None:
@@ -773,7 +825,12 @@ def _view_callback(request: Request) -> Callable | None:
     Django middleware reads the flags of view decorators on it, for example
     ``csrf_exempt`` (CsrfViewMiddleware) and ``login_required`` (LoginRequiredMiddleware).
     """
-    meta = request.state["_route_meta"]
+    meta = request.state.get("_route_meta")
+    if meta is None:
+        # No route: a request that Rust rejected before routing, or an error-page
+        # chain over a Rust answer. Django has no view to show, so it runs no
+        # process_view either.
+        return None
     if meta["_takes_rust_answer"] and request._rust_answer is not None:
         return None
     return meta["view_func"]
@@ -964,6 +1021,7 @@ class DjangoMiddlewareStack:
         "_ordered_hook_middleware",  # Hook middleware in declared order
         "_needs_lane",
         "_allow_loop_reads_with_lane",
+        "_chain_lock",  # Serializes the first init of get_response, even when APIs share the stack
     )
 
     def __init__(self, middleware_classes: list):
@@ -989,6 +1047,7 @@ class DjangoMiddlewareStack:
             _check_capabilities(middleware)
         self.middleware_classes = middleware_classes
         self.get_response = None
+        self._chain_lock = threading.Lock()
         self._django_hook_middleware = []  # Django built-in: direct calls
         self._thirdparty_hook_middleware = []  # Third-party: sync_to_async
         self._call_middleware_chain = None  # __call__-only: sync chain
@@ -1198,9 +1257,9 @@ class DjangoMiddlewareStack:
             _sync_request_attributes(django_request, bolt_request)
             try:
                 if in_lane_mode():
-                    bolt_resp = drive_on_lane(self.get_response(bolt_request))
+                    bolt_resp = drive_on_lane(_current_view(self)(bolt_request))
                 else:
-                    bolt_resp = async_to_sync(self.get_response)(bolt_request)
+                    bolt_resp = async_to_sync(_current_view(self))(bolt_request)
             except Exception as exc:
                 # This function runs on the thread of the request, so the hooks run direct.
                 return _answer_exception_sync(bolt_request, exc)
@@ -1253,7 +1312,7 @@ class DjangoMiddlewareStack:
                 _sync_request_attributes(django_request, bolt_request)
 
             try:
-                bolt_response = await self.get_response(bolt_request)
+                bolt_response = await _current_view(self)(bolt_request)
             except Exception as exc:
                 return await _answer_exception(bolt_request, exc)
             return _to_django_response(bolt_response)
@@ -1412,30 +1471,41 @@ class DjangoMiddlewareStack:
                 else:
                     django_response, entered = await self._request_phase_async(django_request, request)
                 if django_response is None:
+                    # Publish this chain's request while its view runs, so an
+                    # error answer or an error page inside it finds the live
+                    # request. The other paths of this call do the same.
+                    ctx = {
+                        "bolt_request": request,
+                        "django_request": django_request,
+                    }
+                    ctx_token = _request_context.set(ctx)
                     try:
-                        bolt_response = await self.get_response(request)
-                    except Exception as exc:
-                        # process_response below gets the response for the exception.
-                        if inline:
-                            django_response = _answer_exception_sync(request, exc)
+                        try:
+                            bolt_response = await _current_view(self)(request)
+                        except Exception as exc:
+                            # process_response below gets the response for the exception.
+                            if inline:
+                                django_response = _answer_exception_sync(request, exc)
+                            else:
+                                django_response = await _answer_exception(request, exc)
                         else:
-                            django_response = await _answer_exception(request, exc)
-                    else:
-                        # No Django hook reads this response. Keep special bodies, cookies and
-                        # custom headers on the normal conversion path.
-                        if (
-                            not self._response_hooks
-                            and type(bolt_response) is MiddlewareResponse
-                            and bolt_response.status_code == 200
-                            and bolt_response._response_type == "json"
-                            and type(bolt_response.body) is bytes
-                            and bolt_response._body_kind == _BODY_BYTES
-                            and not bolt_response._raw_cookies
-                            and len(bolt_response.headers) == 1
-                            and bolt_response.headers.get("content-type") == "application/json"
-                        ):
-                            return bolt_response
-                        django_response = _to_django_response(bolt_response)
+                            # No Django hook reads this response. Keep special bodies, cookies and
+                            # custom headers on the normal conversion path.
+                            if (
+                                not self._response_hooks
+                                and type(bolt_response) is MiddlewareResponse
+                                and bolt_response.status_code == 200
+                                and bolt_response._response_type == "json"
+                                and type(bolt_response.body) is bytes
+                                and bolt_response._body_kind == _BODY_BYTES
+                                and not bolt_response._raw_cookies
+                                and len(bolt_response.headers) == 1
+                                and bolt_response.headers.get("content-type") == "application/json"
+                            ):
+                                return bolt_response
+                            django_response = _to_django_response(bolt_response)
+                    finally:
+                        _request_context.reset(ctx_token)
                 if inline:
                     django_response = self._run_response_phase(django_request, django_response, entered)
                 elif self._response_phase_async is not None:
@@ -1467,7 +1537,7 @@ class DjangoMiddlewareStack:
                 return _to_bolt_response(django_response)
 
             # No middleware classes configured in the stack.
-            return await self.get_response(request)
+            return await _current_view(self)(request)
         finally:
             if hooks is not None:
                 DJANGO_HOOKS.reset(hooks_token)
@@ -1638,6 +1708,10 @@ def _sync_request_attributes(django_request: HttpRequest, bolt_request: Request)
     Performance: Uses getattr(obj, attr, None) pattern instead of hasattr() + access
     to avoid double attribute lookup.
     """
+    # The request phase of the chain completed, so the error formatter may
+    # render with this state instead of running middleware again.
+    mark_request_synced(bolt_request.state)
+
     # Sync user (SimpleLazyObject) for sync access - this is a writable attribute on PyRequest
     user = getattr(django_request, "user", None)
     auser = getattr(django_request, "auser", None)
@@ -1805,6 +1879,8 @@ def _to_bolt_response(django_response: HttpResponse) -> MiddlewareResponse:
         body_kind, body = preserved_body
     elif streaming:
         body_kind = _BODY_STREAM
+        # A chain that drops this body still closes the Django response.
+        body._bolt_django_source = django_response
     if body_kind != _BODY_BYTES:
         response_type = "file" if body_kind == _BODY_FILE else "streaming"
         # The final Rust file/stream response computes its own transport length.

@@ -1608,12 +1608,15 @@ def django_cookie_tuples(response: DjangoHttpResponse) -> list[CookieTuple] | No
     raw_cookies = []
     for morsel in response.cookies.values():
         max_age = morsel.get("max-age")
+        # An empty path means Django omitted Path; preserve it so the browser
+        # applies the cookie's default-directory scope. Explicit "/" stays "/".
         raw_cookies.append(
             (
                 morsel.key,
                 morsel.value,
-                morsel.get("path") or "/",
-                int(max_age) if max_age else None,
+                morsel.get("path", ""),
+                # 0 is a value: max_age=0 deletes the cookie.
+                None if max_age in (None, "") else int(max_age),
                 morsel.get("expires") or None,
                 morsel.get("domain") or None,
                 bool(morsel.get("secure")),

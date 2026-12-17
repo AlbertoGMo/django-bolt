@@ -3326,6 +3326,7 @@ class CookieAttributesMiddleware:
         response.set_cookie("plain", "2")
         response.set_cookie("nopath", "4", path=None)
         response.set_cookie("dated", "3", expires=datetime.datetime(2031, 1, 2, 3, 4, 5, tzinfo=datetime.UTC))
+        response.set_cookie("gone", "5", max_age=0)
         return response
 
 
@@ -3338,7 +3339,7 @@ class CookieAttributesMiddleware:
     ids=["wrapper", "stack"],
 )
 def test_django_cookie_attributes_reach_the_client(layout):
-    """Each attribute of a Django cookie is in its Set-Cookie header. A cookie with no attribute gets only the path."""
+    """Each attribute of a Django cookie is in its Set-Cookie header. A cookie with no path gets no Path attribute."""
     api = BoltAPI(middleware=[layout()])
 
     @api.get("/cookies")
@@ -3351,15 +3352,19 @@ def test_django_cookie_attributes_reach_the_client(layout):
     set_cookies = {
         value.split("=", 1)[0]: value for name, value in response.headers.multi_items() if name.lower() == "set-cookie"
     }
-    assert set(set_cookies) == {"full", "plain", "nopath", "dated"}
+    assert set(set_cookies) == {"full", "plain", "nopath", "dated", "gone"}
     full = set_cookies["full"].split("; ")
     assert full[0] == "full=1"
     assert {"HttpOnly", "SameSite=Lax", "Secure", "Path=/app", "Domain=example.com", "Max-Age=3600"} <= set(full)
     assert any(part.startswith("Expires=") for part in full)
     assert set_cookies["plain"] == "plain=2; Path=/"
-    assert set_cookies["nopath"] == "nopath=4; Path=/"
+    # Django omits Path when the morsel has none. Bolt omits it too, so the
+    # browser applies the default directory scope.
+    assert set_cookies["nopath"] == "nopath=4"
     assert "Expires=Thu, 02 Jan 2031 03:04:05 GMT" in set_cookies["dated"].split("; ")
     assert "Path=/" in set_cookies["dated"].split("; ")
+    # max_age=0 is a value that deletes the cookie, not a missing attribute.
+    assert "Max-Age=0" in set_cookies["gone"].split("; ")
 
 
 # =============================================================================

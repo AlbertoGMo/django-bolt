@@ -23,6 +23,7 @@ from django_bolt.auth import (
     JWTAuthentication,
 )
 from django_bolt.auth.jwt_utils import create_jwt_for_user
+from django_bolt.responses import JSON
 from django_bolt.testing import TestClient
 
 SECRET = "revocation-integration-secret"
@@ -98,6 +99,27 @@ def test_revoked_token_is_rejected_after_logout(api):
         assert rejected.json() == {"detail": "Token has been revoked"}
         # The challenge of each 401, as for a token that Rust rejects.
         assert rejected.headers["www-authenticate"] == "Bearer"
+
+
+@pytest.mark.django_db
+def test_a_revocation_error_formats_with_the_api(api, revocation_store):
+    """The formatter runs for the 401 of the revocation check."""
+    user = _create_user()
+    token, claims = _issue_token(user)
+    asyncio.run(revocation_store.revoke(claims["jti"], exp=claims.get("exp")))
+    seen = []
+
+    def formatter(error, request):
+        seen.append(error.kind)
+        return JSON({"detail": error.detail}, status_code=error.status)
+
+    api._error_formatter = formatter
+    with TestClient(api) as client:
+        rejected = client.get("/protected", headers={"Authorization": f"Bearer {token}"})
+
+    assert rejected.status_code == 401, rejected.text
+    assert rejected.json() == {"detail": "Token has been revoked"}
+    assert seen == ["not_authenticated"]
 
 
 @pytest.mark.django_db

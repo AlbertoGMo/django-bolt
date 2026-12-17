@@ -191,10 +191,14 @@ where
         builder.insert_header((header::CONTENT_ENCODING, IDENTITY));
     }
 
-    // 5. A 204 has no body (RFC 9110 §15.3.5). Actix drops the content-length
-    // header for it but writes the bytes it gets, so a body would corrupt the
-    // next response on a keep-alive connection.
-    if status == StatusCode::NO_CONTENT {
+    // 5. A 204, 205 and 304 have no body (RFC 9110 §15.3.5, §15.3.6 and
+    // §15.4.5). Actix drops the content-length header for them but writes the
+    // bytes it gets, so a body would corrupt the next response on a
+    // keep-alive connection.
+    if matches!(
+        status,
+        StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
         return builder.body(());
     }
 
@@ -368,6 +372,30 @@ mod tests {
             false,
         );
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(response.body().size(), actix_web::body::BodySize::Sized(0));
+    }
+
+    #[test]
+    fn test_build_response_from_meta_reset_content_drops_the_body() {
+        let response = build_response_from_meta(
+            StatusCode::RESET_CONTENT,
+            &meta(ResponseType::Json),
+            b"reset".to_vec(),
+            false,
+        );
+        assert_eq!(response.status(), StatusCode::RESET_CONTENT);
+        assert_eq!(response.body().size(), actix_web::body::BodySize::Sized(0));
+    }
+
+    #[test]
+    fn test_build_response_from_meta_not_modified_drops_the_body() {
+        let response = build_response_from_meta(
+            StatusCode::NOT_MODIFIED,
+            &meta(ResponseType::Json),
+            b"cached".to_vec(),
+            false,
+        );
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(response.body().size(), actix_web::body::BodySize::Sized(0));
     }
 
