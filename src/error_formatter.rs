@@ -11,7 +11,7 @@
 //! that can suspend.
 
 use actix_web::http::StatusCode;
-use actix_web::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue};
+use actix_web::http::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderName, HeaderValue, SET_COOKIE};
 use actix_web::{HttpRequest, HttpResponse};
 use ahash::AHashMap;
 use pyo3::exceptions::PyValueError;
@@ -21,12 +21,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use bolt_core::cookies::format_cookie;
 use bolt_core::error::ErrorInfo;
 use bolt_core::middleware::client_ip;
 use bolt_core::request::{PyRequest, client_path};
 use bolt_core::request_pipeline::insert_header_line;
+use bolt_core::response_meta::{CookieData, RawCookieTuple};
 use bolt_core::state::AppState;
 use bolt_core::type_coercion::string_map_to_py_dict;
+use bolt_core::validation::parse_cookies_inline;
 
 use crate::handler::SKIP_CORS_HEADER_NAME;
 
@@ -119,16 +122,39 @@ fn formatted_or_default(
 }
 
 /// The response for the `(status, headers, body)` of the renderer. None gives None.
+///
+/// Python checks the result. A wrong one here sends the default response.
+/// The result is a 3-tuple without cookies, or a 4-tuple with them.
 fn formatted_response(result: Bound<'_, PyAny>) -> PyResult<Option<HttpResponse>> {
     if result.is_none() {
         return Ok(None);
     }
-    let (status, headers, body): (u16, Vec<(String, String)>, Vec<u8>) = result.extract()?;
-    // Python checks the result. A wrong one here sends the default response.
+    let tuple = result.cast::<PyTuple>()?;
+    let len = tuple.len();
+    if len != 3 && len != 4 {
+        return Err(PyValueError::new_err(
+            "error_formatter result must be a 3- or 4-tuple",
+        ));
+    }
+    let status: u16 = tuple.get_item(0)?.extract()?;
+    let headers: Vec<(String, String)> = tuple.get_item(1)?.extract()?;
+    let body: Vec<u8> = tuple.get_item(2)?.extract()?;
+    let cookies: Option<Vec<RawCookieTuple>> = if len == 4 {
+        tuple.get_item(3)?.extract()?
+    } else {
+        None
+    };
     let status = StatusCode::from_u16(status)
         .ok()
-        .filter(|status| status.is_client_error() || status.is_server_error())
-        .ok_or_else(|| PyValueError::new_err(format!("status {status} is not an error")))?;
+        .filter(|status| {
+            // 2xx lets a middleware short-circuit with its own page. 1xx is not
+            // a final response.
+            status.is_success()
+                || status.is_redirection()
+                || status.is_client_error()
+                || status.is_server_error()
+        })
+        .ok_or_else(|| PyValueError::new_err(format!("status {status} is not a 2xx-5xx")))?;
     let mut builder = HttpResponse::build(status);
     for (name, value) in headers {
         let name =
@@ -136,6 +162,19 @@ fn formatted_response(result: Bound<'_, PyAny>) -> PyResult<Option<HttpResponse>
         let value =
             HeaderValue::try_from(value).map_err(|err| PyValueError::new_err(err.to_string()))?;
         builder.append_header((name, value));
+    }
+    for cookie in cookies.unwrap_or_default() {
+        if let Some(value) = format_cookie(&CookieData::from_raw_tuple(cookie)) {
+            builder.append_header((SET_COOKIE, value));
+        }
+    }
+    // 204, 205 and 304 have no body (RFC 9110). Drop the bytes, and keep the
+    // headers and cookies.
+    if matches!(
+        status,
+        StatusCode::NO_CONTENT | StatusCode::RESET_CONTENT | StatusCode::NOT_MODIFIED
+    ) {
+        return Ok(Some(builder.finish()));
     }
     Ok(Some(builder.body(body)))
 }
@@ -219,7 +258,8 @@ fn json_bytes<'py>(
     })
 }
 
-/// The request for the formatter: method, path, query string and headers.
+/// The request for the formatter: method, path, query string, headers and
+/// cookies.
 ///
 /// The Rust core can reject a request before the request object exists, so
 /// this builds one.
@@ -243,6 +283,15 @@ fn error_request(py: Python<'_>, req: &HttpRequest, state: &AppState) -> PyResul
     let conn_remote_addr =
         client_ip::resolve_from_headers(req.headers(), peer_ip, &state.trusted_proxies);
     let headers_py = string_map_to_py_dict(py, &headers, &[])?.unbind();
+    // A Django middleware on the error page reads the cookies (session, user),
+    // so the formatter request has them as a handler request does.
+    let cookies_py = match headers.get("cookie") {
+        Some(cookie_header) => {
+            let cookies = parse_cookies_inline(Some(cookie_header));
+            Some(string_map_to_py_dict(py, &cookies, &[])?.unbind())
+        }
+        None => None,
+    };
     Ok(PyRequest {
         method: req.method().as_str().to_owned().into(),
         path: client_path(state.script_name.as_deref(), req.path().to_owned()),
@@ -251,7 +300,7 @@ fn error_request(py: Python<'_>, req: &HttpRequest, state: &AppState) -> PyResul
         query_params: None,
         query_string: req.query_string().to_owned(),
         headers: Some(headers_py),
-        cookies: None,
+        cookies: cookies_py,
         raw_headers: None,
         raw_cookies: None,
         context: None,
@@ -300,11 +349,20 @@ mod tests {
     }
 
     #[test]
-    fn a_result_that_is_not_an_error_response_is_refused() {
-        // A status below 400, a header name that is not a token, and a coroutine that nothing awaited.
-        assert!(formatted(c"(200, [], b'')").is_err());
+    fn a_result_that_is_not_a_response_is_refused() {
+        // A 1xx is not a final response, a header name that is not a token,
+        // and a coroutine that nothing awaited.
+        assert!(formatted(c"(100, [], b'')").is_err());
         assert!(formatted(c"(404, [('bad name', 'v')], b'')").is_err());
         assert!(formatted(c"'pending'").is_err());
+    }
+
+    #[test]
+    fn a_success_of_middleware_is_a_response() {
+        // A middleware can short-circuit with a 2xx, which is not an error.
+        let response = formatted(c"(200, [], b'ok')").unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.into_body().try_into_bytes().unwrap(), "ok");
     }
 
     #[test]

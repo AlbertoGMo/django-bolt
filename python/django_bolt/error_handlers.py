@@ -17,6 +17,7 @@ from typing import Any
 import msgspec
 
 from . import _json
+from ._view_context import request_entered_chain, request_is_synced
 from .exceptions import (
     HTTPException,
     RequestValidationError,
@@ -25,8 +26,9 @@ from .exceptions import (
     ResponseValidationError,
     ValidationException,
 )
-from .responses import HTML, JSON, PlainText, Response
-from .serialization import _render_response_body
+from .middleware_response import MiddlewareResponse
+from .responses import HTML, JSON, PlainText, Redirect, Response
+from .serialization import _BODY_BYTES, _render_response_body
 
 logger = logging.getLogger(__name__)
 
@@ -473,6 +475,24 @@ class BoltError(msgspec.Struct, frozen=True, kw_only=True):
 ErrorFormatter = Callable[[BoltError, Any], Any]
 
 
+class _FormatterChainFailed(Exception):
+    """The Django middleware chain of the error formatter failed."""
+
+
+# A cookie as Rust serializes it from ResponseMeta:
+# (name, value, path, max_age, expires, domain, secure, httponly, samesite)
+CookieTuple = tuple[str, str, str, int | None, str | None, str | None, bool, bool, str | None]
+
+# The parts of an error response that a formatter pipeline step returns: the
+# status, the headers, the body and, when the response sets cookies, the raw
+# cookie tuples. The older 3-tuple form has no cookies.
+ErrorParts = tuple[int, list[tuple[str, str]], bytes]
+ErrorResponse = ErrorParts | tuple[int, list[tuple[str, str]], bytes, list[CookieTuple] | None]
+# The result of a formatter pipeline step: the response parts, or None for the
+# default response.
+ErrorFormatResult = ErrorResponse | None
+
+
 class _ErrorSchema(msgspec.Struct, frozen=True):
     """The error body of a formatter, as the OpenAPI schema shows it."""
 
@@ -610,19 +630,35 @@ def bolt_error_from_exception(exc: BaseException, debug: bool | None = None) -> 
     return BoltError(status=422, kind="validation", detail=_VALIDATION_DETAIL, errors=errors, exception=exc)
 
 
-def _response_parts(response: Any, error: BoltError) -> tuple[int, list[tuple[str, str]], bytes]:
-    """Convert the result of a formatter to (status, headers, body).
+def _response_parts(
+    response: Any, error: BoltError
+) -> tuple[int, list[tuple[str, str]], bytes, list[CookieTuple] | None]:
+    """Convert the result of a formatter to (status, headers, body, cookies).
 
     The headers of the error follow, unless the response sets the same header.
+    A redirect is the response of middleware, so the error headers do not
+    follow it.
     """
     if isinstance(response, JSON):
         content_type, body = "application/json", response.to_bytes()
+        response_headers = response.headers
     elif isinstance(response, PlainText):
         content_type, body = "text/plain; charset=utf-8", response.to_bytes()
+        response_headers = response.headers
     elif isinstance(response, HTML):
         content_type, body = "text/html; charset=utf-8", response.to_bytes()
+        response_headers = response.headers
     elif isinstance(response, Response):
         content_type, body = response.media_type, _render_response_body(response.content, response.media_type)
+        response_headers = response.headers
+    elif isinstance(response, Redirect):
+        # A redirect has no body. Its url is the Location header, and a header
+        # that the redirect sets wins, as in a normal response. The names of
+        # headers are case-insensitive, so a "location" replaces the url.
+        content_type, body = "", b""
+        response_headers = dict(response.headers)
+        if not any(name.lower() == "location" for name in response_headers):
+            response_headers["Location"] = response.url
     else:
         if inspect.iscoroutine(response):
             # Bolt reads the kind of the formatter one time, when the API gets it.
@@ -631,28 +667,49 @@ def _response_parts(response: Any, error: BoltError) -> tuple[int, list[tuple[st
                 "error_formatter returned a coroutine, but it is not an async function. "
                 "Make it an `async def`, or mark it with inspect.markcoroutinefunction."
             )
-        raise TypeError(f"error_formatter must return Response, JSON, PlainText or HTML, not {type(response).__name__}")
-    if getattr(response, "_cookies", None):
-        raise TypeError("error_formatter cannot set cookies on an error response")
+        raise TypeError(
+            f"error_formatter must return Response, JSON, PlainText, HTML or Redirect, "
+            f"not {type(response).__name__}"
+        )
     status = response.status_code
-    # A status out of this range can have no body, or it is not an error. An IntEnum such as HTTPStatus is an int.
-    if not isinstance(status, int) or isinstance(status, bool) or not 400 <= status <= 599:
-        raise TypeError(f"error_formatter must return a status from 400 to 599, not {status!r}")
+    # 3xx lets middleware redirect an error page, as a normal Django view can
+    # redirect. 1xx and 2xx can have no body or are not an error. An IntEnum
+    # such as HTTPStatus is an int.
+    if not isinstance(status, int) or isinstance(status, bool) or not 300 <= status <= 599:
+        raise TypeError(f"error_formatter must return a status from 300 to 599, not {status!r}")
 
-    headers = [("content-type", content_type)]
-    names = {"content-type"}
-    for name, value in response.headers.items():
+    cookies = None
+    response_cookies = getattr(response, "_cookies", None)
+    if response_cookies:
+        cookies = [cookie.to_raw_tuple() for cookie in response_cookies]
+
+    # A Response without a media type, from a Django response without a
+    # Content-Type, keeps no content type.
+    headers = [("content-type", content_type)] if content_type else []
+    names = {"content-type"} if content_type else set()
+    # The index of the content-type entry, so a header before it is not replaced.
+    content_type_index = 0 if content_type else None
+    for name, value in response_headers.items():
         if name.lower() == "content-type":
-            headers[0] = ("content-type", value)
+            if content_type_index is None:
+                headers.append(("content-type", value))
+                content_type_index = len(headers) - 1
+            else:
+                headers[content_type_index] = ("content-type", value)
+            names.add("content-type")
         else:
             headers.append((name, value))
             names.add(name.lower())
-    for name, value in error.headers.items():
-        if name.lower() not in names:
-            headers.append((name, value))
+    # A redirect is the response of middleware, so the error headers do not
+    # follow it. A 304 is not a redirect: it keeps the headers of the error,
+    # for example WWW-Authenticate.
+    if status == 304 or not 300 <= status < 400:
+        for name, value in error.headers.items():
+            if name.lower() not in names:
+                headers.append((name, value))
     for name, value in headers:
         _check_header(name, value)
-    return int(status), headers, body
+    return int(status), headers, body, cookies
 
 
 def _check_header(name: Any, value: Any) -> None:
@@ -663,10 +720,8 @@ def _check_header(name: Any, value: Any) -> None:
         raise TypeError(f"error_formatter returned a value that is not valid for the header {name!r}: {value!r}")
 
 
-def render_error(
-    formatter: ErrorFormatter, error: BoltError, request: Any
-) -> tuple[int, list[tuple[str, str]], bytes] | None:
-    """Call the formatter and convert its result to (status, headers, body).
+def render_error(formatter: ErrorFormatter, error: BoltError, request: Any) -> ErrorFormatResult:
+    """Call the formatter and convert its result to (status, headers, body, cookies).
 
     A formatter that fails is logged, and the result is None. Then the caller
     sends the default error response.
@@ -678,9 +733,7 @@ def render_error(
         return None
 
 
-async def render_error_async(
-    formatter: ErrorFormatter, error: BoltError, request: Any
-) -> tuple[int, list[tuple[str, str]], bytes] | None:
+async def render_error_async(formatter: ErrorFormatter, error: BoltError, request: Any) -> ErrorFormatResult:
     """The form of ``render_error`` for an async formatter that can suspend."""
     try:
         return _response_parts(await formatter(error, request), error)
@@ -722,7 +775,7 @@ def handle_exception_with_formatter(
     formatter: ErrorFormatter | None,
     exc: Exception,
     request: Any,
-) -> tuple[int, list[tuple[str, str]], bytes]:
+) -> ErrorResponse:
     """Handle an exception with the formatter, or with ``handle_exception`` when there is none.
 
     An HTTPException with a typed body skips the formatter. The handler chose that body.
@@ -744,7 +797,7 @@ async def handle_exception_with_async_formatter(
     formatter: ErrorFormatter,
     exc: Exception,
     request: Any,
-) -> tuple[int, list[tuple[str, str]], bytes]:
+) -> ErrorResponse:
     """The form of ``handle_exception_with_formatter`` for an async formatter that can suspend."""
     if isinstance(exc, HTTPException) and _skips_formatter(exc):
         return http_exception_handler(exc)
@@ -754,6 +807,53 @@ async def handle_exception_with_async_formatter(
         _log_formatted_error(error)
         return parts
     return handle_exception(exc, debug=None, request=request)
+
+
+async def _call_formatter_async(formatter: ErrorFormatter, error: BoltError, request: Any) -> ErrorFormatResult:
+    """Call an async formatter and convert its response, letting its exception out."""
+    return _response_parts(await formatter(error, request), error)
+
+
+async def _close_chain_response(response: MiddlewareResponse) -> None:
+    """Close the body of a response of the error-page chain that is dropped.
+
+    A streaming body holds a Django response, whose file or iterator must be
+    closed when the error page does not send it.
+    """
+    content = getattr(response.body, "content", None)
+    close = getattr(content, "aclose", None) or getattr(content, "close", None)
+    if close is not None:
+        try:
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+        except Exception:
+            logger.debug("Could not close the body of a dropped error-page response", exc_info=True)
+    source = getattr(response.body, "_bolt_django_source", None)
+    if source is not None:
+        try:
+            source.close()
+        except Exception:
+            logger.debug("Could not close the source of a dropped error-page response", exc_info=True)
+
+
+async def handle_exception_with_async_formatter_in_chain(
+    formatter: ErrorFormatter, exc: Exception, request: Any
+) -> ErrorFormatResult:
+    """The form of ``handle_exception_with_async_formatter`` for the view of a chain.
+
+    It does not resolve a failure of the formatter to the default page. The
+    exception goes out to the chain instead, which offers it to its
+    process_exception hooks and then answers it with the default error page.
+    A typed body or a status below 400 of an HTTPException still skips the
+    formatter.
+    """
+    if isinstance(exc, HTTPException) and _skips_formatter(exc):
+        return http_exception_handler(exc)
+    error = bolt_error_from_exception(exc)
+    parts = await _call_formatter_async(formatter, error, request)
+    _log_formatted_error(error)
+    return parts
 
 
 def _core_error(
@@ -788,10 +888,15 @@ def _log_core_error(parts: Any, error: BoltError, reason: str | None) -> Any:
     """Log a formatted error of the Rust core, and return ``parts``."""
     if parts is not None:
         _log_formatted_error(error)
-        if reason is not None:
-            # The default body told the reason, and the formatter replaced it.
-            logger.error("Internal Server Error: %s", reason)
+        _log_error_reason(reason)
     return parts
+
+
+def _log_error_reason(reason: str | None) -> None:
+    """Log the reason of a Rust 500 whose default body a formatter replaced."""
+    if reason is not None:
+        # The default body told the reason, and the formatter replaced it.
+        logger.error("Internal Server Error: %s", reason)
 
 
 def render_core_error(
@@ -805,7 +910,7 @@ def render_core_error(
     request: Any,
     exception: BaseException | None,
     reason: str | None,
-) -> tuple[int, list[tuple[str, str]], bytes] | None:
+) -> ErrorFormatResult:
     """Format an error response of the Rust core. Rust calls this only on an error.
 
     ``reason`` tells the cause of a Rust 500 for the log. The formatter does
@@ -820,15 +925,52 @@ def render_core_error(
 
 
 async def render_core_error_async(
-    formatter: ErrorFormatter, arguments: tuple[Any, ...]
-) -> tuple[int, list[tuple[str, str]], bytes] | None:
+    formatter: ErrorFormatter,
+    arguments: tuple[Any, ...],
+    *,
+    api: Any | None = None,
+) -> ErrorFormatResult:
     """The form of ``render_core_error`` for an async formatter that can suspend.
 
     ``arguments`` holds the arguments of ``render_core_error`` after the
     formatter. Rust starts this as a task of the worker loop.
+
+    ``api`` is the originating ``BoltAPI``: the error-page chain comes from it.
     """
     status, kind, detail, errors_json, extra_json, headers, request, exception, reason = arguments
     error = _core_error(status, kind, detail, errors_json, extra_json, headers, exception)
     if error is None:
         return None
+    if (
+        api is not None
+        and api._error_formatter_middleware
+        and not request_is_synced(request)
+        and not request_entered_chain(request)
+    ):
+
+        async def render(django_request: Any) -> ErrorFormatResult:
+            return await _call_formatter_async(formatter, error, django_request)
+
+        try:
+            chained = await api._formatter_chain_response(request, render)
+        except _FormatterChainFailed:
+            # The error page chain failed and logged. Rust sends its default.
+            return None
+        if chained is not None:
+            if chained._body_kind != _BODY_BYTES:
+                # Rust cannot send a stream or a file back through this call.
+                # Close it, and keep the default answer of Rust.
+                await _close_chain_response(chained)
+                return None
+            # The chain replaced the body of Rust, which told the reason.
+            _log_formatted_error(error)
+            _log_error_reason(reason)
+            return (
+                chained.status_code,
+                list(chained.headers.items()),
+                chained.body,
+                chained._raw_cookies or None,
+            )
+    if api is not None:
+        request = api._formatter_request(request)
     return _log_core_error(await render_error_async(formatter, error, request), error, reason)

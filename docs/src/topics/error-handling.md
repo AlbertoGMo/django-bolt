@@ -285,7 +285,7 @@ The keys of `extra` become more members of the body.
 
 ### Write a formatter
 
-A formatter takes a `BoltError` and the request. It returns a `Response`, `JSON`, `PlainText` or `HTML`:
+A formatter takes a `BoltError` and the request. It returns a `Response`, `JSON`, `PlainText`, `HTML` or `Redirect`:
 
 ```python
 from django_bolt import BoltAPI
@@ -322,12 +322,12 @@ api = BoltAPI(error_formatter=format_error)
 Rules for a formatter:
 
 - It is a sync function or an `async def` function. See [Write an async formatter](#write-an-async-formatter).
-- It must return a status from 400 to 599. It cannot set cookies.
-- Bolt adds `error.headers` to the response. A header that the response sets wins.
+- It must return a status from 300 to 599: an error, or a redirect. It can set cookies.
+- Bolt adds `error.headers` to the response. A header that the response sets wins. A redirect (3xx, except a 304) gets no error headers.
 - When the formatter raises or returns a bad response, Bolt logs the problem and sends the default response.
 - An `HTTPException` with a `body`, or with a status below 400, does not go through the formatter.
 - With a formatter, Bolt does not send the Django debug page.
-- With more than one API, set the same formatter on each, or on one. Two different formatters stop the startup.
+- With more than one API, set the same formatter on each, or on one. Two different formatters stop the startup. The same applies to `error_formatter_middleware`: two different stacks stop the startup, and the server uses the stack of the API that sets it.
 
 To show the body of your formatter in the OpenAPI document, decorate it with `error_schema`. See the [exceptions reference](../ref/exceptions.md#error-formatters).
 
@@ -366,8 +366,47 @@ A sync function that returns a coroutine is not async. Bolt logs the problem and
 A formatter does not change the speed of a request that has no error.
 A sync formatter has the lowest cost for an error.
 An `async def` formatter with no `await`, `async for` or `async with` has the same cost. Bolt runs it in one step, on the thread of the request, with no event loop.
+With `error_formatter_middleware`, even that formatter runs as a task of the event loop: the error-page chain is async.
 Each other async formatter runs as a task of the event loop.
 A sync route with Django middleware runs on its own thread, with no event loop. That thread waits while the event loop runs the formatter. The async ORM calls of the formatter run on that thread.
+
+### Run Django middleware for the error page
+
+An error page often needs what Django middleware puts on the request: the session, the user for a navbar, messages, or a CSRF token. Set `error_formatter_middleware` to run a Django middleware stack, one time, for an async formatter:
+
+```python
+from django.contrib.auth.middleware import AuthenticationMiddleware
+from django.contrib.sessions.middleware import SessionMiddleware
+from django_bolt import BoltAPI
+from django_bolt.middleware import DjangoMiddlewareStack
+from django_bolt.shortcuts import render
+
+
+async def format_404(error, request):
+    return render(request, "404.html", {"message": error.detail}, status=error.status)
+
+
+api = BoltAPI(
+    error_formatter=format_404,
+    error_formatter_middleware=DjangoMiddlewareStack([SessionMiddleware, AuthenticationMiddleware]),
+)
+```
+
+`error_formatter_middleware=True` uses the Django middleware of the API (see [Middleware](middleware.md)); with `django_middleware=True` it comes from `settings.MIDDLEWARE`. Pass a `DjangoMiddlewareStack` to use a dedicated stack for the error page. That middleware must include the ones that put the session and the user on the request, for example `SessionMiddleware` and `AuthenticationMiddleware`.
+
+With the setting and no middleware chain already run for the error, the formatter gets a Django `HttpRequest` instead of the Bolt request, so it can read `request.session` and `request.user`, and render a template with `django_bolt.shortcuts.render`, which returns a Bolt `Response`. A formatter returns a Bolt response (`Response`, `JSON`, `PlainText`, `HTML` or `Redirect`), not a Django response: `django.shortcuts.render` returns a `TemplateResponse`, which is not accepted. It applies to async formatters only: a sync formatter cannot await the middleware, so `BoltAPI` raises `TypeError` when it is constructed with that pair.
+
+`error_formatter_middleware=True` combines the Django middleware of the API into one stack, in its order. A `DjangoMiddleware` with init arguments cannot join a stack, so `BoltAPI` raises `ValueError` when `True` is set with one of those among several Django middleware entries; pass a `DjangoMiddlewareStack` as the setting instead. A mounted API's setting follows its formatter: `mount()` gives the serving API the formatter of the mounted one, and the stack that the mounted API's setting resolves to. A `True` of the child thus keeps the child's own Django middleware, not the middleware of the serving API.
+
+The stack runs one time, around the formatter, when no Django middleware chain has run for the error and its state is not on the request. That is the error before the handler: a 404 or a 400 of the Rust layer, when the route that answers it runs no Python middleware. A chain that was entered counts as run, even if it failed before it synced its state: the error page does not run it again. When a chain has already run, no second chain starts: the formatter gets a request without the middleware state, and the page has no session or user from that chain. That request is the Bolt request for an answer of the Rust layer, and a Django request without the middleware attributes for an error of Python.
+
+Consequences:
+
+- Middleware can replace the error page. A maintenance middleware that redirects turns a 404 into a 302. This is deliberate, as in Django.
+- The pass runs the request hooks, so their side effects happen for that error: a counter, a message, or an audit row.
+- A response that carries a CSRF token and the CSRF cookie must take both from one CSRF secret. A token rendered from one secret with the cookie of another is unsupported.
+
+If the error page fails, Bolt logs the failure and sends the default error response.
 
 ## See also
 

@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import suppress
 from typing import Any, get_origin, get_type_hints
 
@@ -39,7 +39,14 @@ from ._kwargs import (
     field_has_upload_file,
 )
 from ._urlconf import ApiURLConf, join_mount_path
-from ._view_context import _current_action, _current_request
+from ._view_context import (
+    _current_action,
+    _current_request,
+    _formatter_chain_running,
+    _formatter_inside_chain,
+    request_entered_chain,
+    request_is_synced,
+)
 from .admin.routes import AdminRouteRegistrar
 from .analysis import _never_suspends, analyze_dependency_tree, analyze_handler, annotation_globals
 from .auth.backends import revocation_takes_claims
@@ -54,6 +61,7 @@ from .concurrency import (
     _thread_state,
     check_connections_before_sync_dispatch,
     in_lane_mode,
+    in_lane_request_context,
     release_pooled_connections_after_sync_dispatch,
     run_in_orm_executor,
     run_on_request_lane,
@@ -64,8 +72,10 @@ from .decorators import _RESPONSE_MODEL_UNSET, ActionHandler
 from .dependencies import dependency_fields
 from .error_handlers import (
     ErrorFormatter,
+    _FormatterChainFailed,
     handle_exception,
     handle_exception_with_async_formatter,
+    handle_exception_with_async_formatter_in_chain,
     handle_exception_with_formatter,
     http_exception_handler,
     is_server_exception,
@@ -75,7 +85,7 @@ from .error_handlers import (
 from .exceptions import HTTPException
 from .logging.config import access_log_filter_meta
 from .logging.middleware import LoggingMiddleware, create_logging_middleware
-from .middleware import CompressionConfig, DjangoMiddleware, DjangoMiddlewareStack
+from .middleware import CompressionConfig, DjangoMiddleware, DjangoMiddlewareStack, django_adapter
 from .middleware.compiler import (
     _compile_rust_arg_bindings,
     add_optimization_flags_to_metadata,
@@ -83,6 +93,11 @@ from .middleware.compiler import (
     route_auth_backends,
 )
 from .middleware.compression import check_compression, compression_setting
+from .middleware.django_adapter import (
+    _VIEW_OVERRIDE,
+    _to_django_response,
+    live_django_request,
+)
 from .middleware.django_loader import load_django_middleware
 from .middleware.middleware import (
     FunctionMiddlewareSpec,
@@ -174,7 +189,23 @@ def _format_in_one_step(formatter: ErrorFormatter, error: Any, request: Any) -> 
     raise RuntimeError("The error formatter awaited unexpectedly")  # pragma: no mutate
 
 
-def _compile_error_formatter(formatter: ErrorFormatter | None) -> tuple[Callable | None, Callable | None]:
+def _is_async_formatter(formatter: ErrorFormatter) -> bool:
+    """Whether the formatter is an async callable, whatever it suspends.
+
+    ``inspect.iscoroutinefunction`` is true for the function of a
+    ``functools.partial`` or for the ``__call__`` of a callable object.
+    """
+    function = formatter
+    while isinstance(function, functools.partial):
+        function = function.func
+    if inspect.iscoroutinefunction(function):
+        return True
+    return inspect.iscoroutinefunction(type(function).__call__)
+
+
+def _compile_error_formatter(
+    formatter: ErrorFormatter | None, *, force_async: bool = False
+) -> tuple[Callable | None, Callable | None]:
     """Read the kind of the formatter one time. Return its sync call and its async call.
 
     The sync call is for a thread with no running event loop. The async call is
@@ -184,17 +215,20 @@ def _compile_error_formatter(formatter: ErrorFormatter | None) -> tuple[Callable
     A formatter is async when ``inspect.iscoroutinefunction`` is true for it,
     for the function of its ``functools.partial``, or for its ``__call__``.
     A sync function that returns a coroutine is not async.
+
+    ``force_async`` keeps the async call even for a formatter that never
+    suspends. The error-page middleware chain is async, so it needs that call:
+    Rust then gives the answer to the innermost layer of the chain, which runs
+    the chain around the formatter.
     """
     if formatter is None:
         return None, None
+    if not _is_async_formatter(formatter):
+        return formatter, None
     function = formatter
     while isinstance(function, functools.partial):
         function = function.func
-    if not inspect.iscoroutinefunction(function):
-        function = type(function).__call__
-        if not inspect.iscoroutinefunction(function):
-            return formatter, None
-    if _never_suspends(function):
+    if not force_async and _never_suspends(function):
         return functools.partial(_format_in_one_step, formatter), None
     return functools.partial(run_on_worker_loop, formatter), formatter
 
@@ -680,12 +714,48 @@ class _ErrorResponseFailure(Exception):
         self.error = error
 
 
-def _wire_from_error_parts(status: int, headers: list[tuple[str, str]], body: bytes) -> ResponseWireV1:
+async def _formatter_outer_view(bolt_request: Any) -> Any:
+    """The view outside the chain of the error formatter: the formatter of this call."""
+    view = _VIEW_OVERRIDE.get()
+    if view is None:
+        raise RuntimeError("The error formatter chain has no view")
+    return await view(bolt_request)
+
+
+def _error_middleware_key(stack: Any) -> tuple:
+    """A value that compares two error-page middleware stacks.
+
+    Two stacks with the same middleware classes in the same order are equal,
+    even when they are different objects. A ``DjangoMiddleware`` also compares
+    its init arguments.
+    """
+    if stack is None:
+        return ()
+    if isinstance(stack, DjangoMiddlewareStack):
+        return tuple((cls, ()) for cls in stack.middleware_classes)
+    return ((stack.middleware_class, tuple(sorted(stack.init_kwargs.items()))),)
+
+
+def _copy_error_middleware_stack(stack: Any) -> Any:
+    """A copy of an error-page stack, with its own lazy chain."""
+    if isinstance(stack, DjangoMiddlewareStack):
+        return DjangoMiddlewareStack(list(stack.middleware_classes))
+    return stack.clone()
+
+
+def _wire_from_error_parts(
+    status: int,
+    headers: list[tuple[str, str]],
+    body: bytes,
+    cookies: list[tuple] | None = None,
+) -> ResponseWireV1:
     """Convert error-handler parts into ResponseWireV1."""
 
     # Each error handler sets a content-type, and then Rust does not read the
     # response type. Rust also reads an unknown response type as octet-stream.
-    custom_content_type = None  # pragma: no mutate
+    # "" is the sentinel of MiddlewareResponse.to_tuple() for no Content-Type:
+    # Rust then sends no Content-Type header.
+    custom_content_type = ""  # pragma: no mutate
     custom_headers: list[tuple[str, str]] = []
 
     for key, value in headers:
@@ -698,8 +768,13 @@ def _wire_from_error_parts(status: int, headers: list[tuple[str, str]], body: by
         _infer_wire_response_type(custom_content_type) if custom_content_type else "octetstream",  # pragma: no mutate
         custom_content_type,
         custom_headers or None,
-        None,
+        cookies or None,
     )
+    # A 304 has no body (RFC 9110 §15.4.5). Actix writes the bytes that it
+    # gets even though it encodes a 304 without a length, so they would
+    # corrupt the next response of a keep-alive connection.
+    if status == 304:
+        body = b""
     return int(status), meta, _BODY_BYTES, body
 
 
@@ -745,6 +820,7 @@ class BoltAPI:
         include_in_schema: bool | None = None,
         lifespan: Callable | None = None,
         error_formatter: ErrorFormatter | None = None,
+        error_formatter_middleware: bool | DjangoMiddlewareStack = False,
     ) -> None:
         """
         Initialize a BoltAPI instance.
@@ -784,11 +860,27 @@ class BoltAPI:
                 It formats each error response that the framework makes, from
                 Rust or from Python. ``None`` keeps the ``{"detail": ...}`` body.
                 Use ``django_bolt.error_handlers.problem_details`` for RFC 9457.
+            error_formatter_middleware: Run Django middleware for an async error
+                formatter. ``False`` (default) keeps today's behavior. ``True``
+                reuses this API's Django middleware stack; a
+                ``DjangoMiddlewareStack`` uses that stack. When a middleware
+                chain is already live, or its state is already on the request,
+                the formatter renders from that state and no second chain runs.
+                The formatter then receives a Django ``HttpRequest``. A sync
+                error formatter is rejected at registration.
         """
         if trailing_slash not in ("strip", "append", "keep"):
             raise ValueError(f'trailing_slash must be "strip", "append" or "keep", not {trailing_slash!r}')
         if error_formatter is not None and not callable(error_formatter):
             raise TypeError(f"error_formatter must be callable, not {type(error_formatter).__name__}")
+        if not isinstance(error_formatter_middleware, (bool, DjangoMiddlewareStack)):
+            raise TypeError(
+                "error_formatter_middleware must be a bool or a DjangoMiddlewareStack, "
+                f"not {type(error_formatter_middleware).__name__}"
+            )
+        self._error_formatter_middleware = error_formatter_middleware
+        # The stack built from several Django middleware entries, made on first use.
+        self._error_formatter_combined_stack: DjangoMiddlewareStack | None = None
         self._error_formatter = error_formatter
         # The settings of this API without its routes. ``_served_at`` makes an API with them.
         self._init_kwargs: dict[str, Any] = {
@@ -802,6 +894,7 @@ class BoltAPI:
             "validate_response": validate_response,
             "include_in_schema": include_in_schema,
             "error_formatter": error_formatter,
+            "error_formatter_middleware": error_formatter_middleware,
         }
         self._routes: list[tuple[str, str, int, Callable]] = []
         # Handler IDs whose lane affinity error was logged with its fix, one time each.
@@ -835,6 +928,21 @@ class BoltAPI:
         self._has_django_wrapper_middleware = any(
             isinstance(spec, (DjangoMiddleware, DjangoMiddlewareStack)) for spec in self._middleware
         )
+        # True combines the API's Django middleware into one error-page chain.
+        # A DjangoMiddleware with init arguments cannot join a stack, so it is
+        # an error to ask for the combination when it is one of several.
+        django_specs = [
+            spec for spec in self._middleware if isinstance(spec, (DjangoMiddleware, DjangoMiddlewareStack))
+        ]
+        if (
+            self._error_formatter_middleware is True
+            and len(django_specs) > 1
+            and any(isinstance(spec, DjangoMiddleware) and spec.init_kwargs for spec in django_specs)
+        ):
+            raise ValueError(
+                "error_formatter_middleware=True cannot combine a DjangoMiddleware with init arguments "
+                "with other Django middleware. Pass a DjangoMiddlewareStack as error_formatter_middleware."
+            )
 
         # Logging configuration (opt-in, setup happens at server startup)
         self._enable_logging = enable_logging
@@ -3407,9 +3515,20 @@ class BoltAPI:
 
     @_error_formatter.setter
     def _error_formatter(self, formatter: ErrorFormatter | None) -> None:
+        # Check before changing anything: a refused formatter leaves the API
+        # with the formatter that it had.
+        is_async = formatter is not None and _is_async_formatter(formatter)
+        if formatter is not None and not is_async and self._error_formatter_middleware:
+            raise TypeError(
+                "error_formatter_middleware requires an async error formatter: "
+                "a sync formatter cannot await the Django middleware chain"
+            )
         # The kind of the formatter is read here, one time for each formatter.
         self._given_error_formatter = formatter
-        self._format_error, self._await_formatter = _compile_error_formatter(formatter)
+        self._formatter_is_async = is_async
+        self._format_error, self._await_formatter = _compile_error_formatter(
+            formatter, force_async=bool(self._error_formatter_middleware)
+        )
 
     def _handle_http_exception(self, he: HTTPException, request: Any) -> Response:
         """Handle HTTPException and return response."""
@@ -3423,6 +3542,138 @@ class BoltAPI:
             self._log_error_response_failure(request, error)
             raise
 
+    def _formatter_request(self, request: Any) -> Any:
+        """The Django request of the error formatter over a Bolt request.
+
+        It uses the converter of the middleware chain, so the request has the
+        paths of ``FORCE_SCRIPT_NAME`` when the server sets it. Read from the
+        module: ``use_script_name()`` rebinds it.
+        """
+        if not self._error_formatter_middleware or not self._formatter_is_async:
+            return request
+        return django_adapter._convert_request(request)
+
+    def _django_middleware_classes(self) -> list[type] | None:
+        """The Django middleware classes of this API, in order.
+
+        None when a ``DjangoMiddleware`` with init arguments cannot join a
+        stack.
+        """
+        classes: list[type] = []
+        for spec in self._middleware:
+            if isinstance(spec, DjangoMiddlewareStack):
+                classes.extend(spec.middleware_classes)
+            elif isinstance(spec, DjangoMiddleware):
+                if spec.init_kwargs:
+                    return None
+                classes.append(spec.middleware_class)
+        return classes
+
+    def _error_formatter_stack(self) -> Any:
+        """The Django middleware that the error formatter runs, or None.
+
+        It is the stack of the setting, or the Django middleware of the API:
+        one wrapper (a ``DjangoMiddleware`` or a ``DjangoMiddlewareStack``) as
+        it is, or one stack made from all of them, in order.
+        """
+        setting = self._error_formatter_middleware
+        if isinstance(setting, DjangoMiddlewareStack):
+            return setting
+        specs = [spec for spec in self._middleware if isinstance(spec, (DjangoMiddleware, DjangoMiddlewareStack))]
+        if not specs:
+            return None
+        if len(specs) == 1:
+            return specs[0]
+        classes = self._django_middleware_classes()
+        if classes is None:
+            # A DjangoMiddleware with init arguments cannot join the stack.
+            # __init__ rejects this with error_formatter_middleware=True; this
+            # is the answer when the setting changed after construction.
+            return specs[0]
+        if self._error_formatter_combined_stack is None:
+            self._error_formatter_combined_stack = DjangoMiddlewareStack(classes)
+        return self._error_formatter_combined_stack
+
+    def _error_formatter_middleware_stack(self) -> Any:
+        """The stack that the setting resolves to for this API, or None."""
+        if not self._error_formatter_middleware:
+            return None
+        return self._error_formatter_stack()
+
+    @staticmethod
+    def _default_error_wire(error: Exception) -> ResponseWireV1:
+        """The error response without the formatter, as Rust sends it."""
+        if isinstance(error, HTTPException):
+            return _wire_from_error_parts(*http_exception_handler(error))
+        return _wire_from_error_parts(*handle_exception(error))
+
+    async def _formatter_chain_response(
+        self, request: Any, render: Callable[[Any], Awaitable[Any]]
+    ) -> MiddlewareResponse | None:
+        """Run one Django middleware chain around ``render`` as its view.
+
+        ``render`` gets the Django request that the middleware populated and
+        returns the parts of the error response. Return None when no chain can
+        run here, or when the chain gives no response, so the caller falls back.
+        The chain is the only one of this error: a guard keeps the formatter
+        from running inside itself if the chain fails.
+        """
+        stack = self._error_formatter_stack()
+        if stack is None:
+            return None
+        if isinstance(stack, DjangoMiddlewareStack) and not stack.middleware_classes:
+            # An empty stack would only call the view, and its Django response
+            # is not a MiddlewareResponse: the caller would run the formatter
+            # a second time and discard this one. Let the caller format one
+            # time, with no chain.
+            return None
+        if (
+            # A stack that needs a lane can run on the current lane, or take a
+            # new one. Only a copied context of a lane request, off that lane,
+            # cannot: the lane is waiting for this call.
+            getattr(stack, "_needs_lane", False) and in_lane_request_context() and not in_lane_mode()
+        ):
+            return None
+        if getattr(stack, "get_response", None) is None and hasattr(stack, "_create_middleware_instance"):
+            # A stack that only the error page uses has no chain yet. Its outer
+            # view resolves the formatter of the current call. Two locks: the
+            # one of the normal chain of this API, and the one of the stack. The
+            # second serializes two APIs that share the stack: the lock of one
+            # API would not stop the error page of another from building it.
+            with self._middleware_chain_lock, stack._chain_lock:
+                if getattr(stack, "get_response", None) is None:
+                    stack._create_middleware_instance(_formatter_outer_view)
+
+        async def view(bolt_request: Any) -> Any:
+            # The stack calls its view with the Bolt request. The formatter
+            # needs the Django request that the middleware populated.
+            django_request = live_django_request()
+            if django_request is None:
+                django_request = self._formatter_request(bolt_request)
+            parts = await render(django_request)
+            if parts is None:
+                return _to_django_response(MiddlewareResponse(500, {}, b'{"detail": "Internal Server Error"}'))
+            return _to_django_response(MiddlewareResponse.from_tuple(_wire_from_error_parts(*parts)))
+
+        token = _VIEW_OVERRIDE.set(view)
+        guard = _formatter_chain_running.set(True)
+        try:
+            response = await stack(request)
+        except Exception as failure:
+            self._log_error_response_failure(request, failure)
+            if self._logging_middleware is None:
+                # Nothing else logs a failure of the error-page chain: the
+                # formatter's own logger never sees it, because the chain
+                # offers the exception to its process_exception hooks first.
+                logger.exception("The error page chain failed. Bolt sends the default error page.")
+            raise _FormatterChainFailed from failure
+        finally:
+            _formatter_chain_running.reset(guard)
+            _VIEW_OVERRIDE.reset(token)
+        if isinstance(response, MiddlewareResponse):
+            return response
+        return None
+
     async def _error_response_on_loop(self, error: Exception, request: Any) -> Response:
         """Return the error response of an async formatter that can suspend.
 
@@ -3432,9 +3683,32 @@ class BoltAPI:
         on the worker loop. The caller records a server exception first, while
         it handles the exception: the log then has the traceback.
         """
+        if _formatter_chain_running.get():
+            # The error page chain failed. Never run the formatter inside itself.
+            return self._default_error_wire(error)
         try:
+            if (
+                self._error_formatter_middleware
+                and not _formatter_inside_chain.get()
+                and not request_is_synced(request)
+                and not request_entered_chain(request)
+            ):
+
+                async def render(django_request: Any) -> Any:
+                    return await handle_exception_with_async_formatter_in_chain(
+                        self._await_formatter, error, django_request
+                    )
+
+                try:
+                    chained = await self._formatter_chain_response(request, render)
+                except _FormatterChainFailed:
+                    return self._default_error_wire(error)
+                if chained is not None:
+                    return chained.to_tuple()
             return _wire_from_error_parts(
-                *await handle_exception_with_async_formatter(self._await_formatter, error, request)
+                *await handle_exception_with_async_formatter(
+                    self._await_formatter, error, self._formatter_request(request)
+                )
             )
         except Exception as failure:
             self._log_error_response_failure(request, failure)
@@ -3495,9 +3769,9 @@ class BoltAPI:
         if self._format_error is None:
             return None
         if self._await_formatter is not None:
-            return _script_prefix.async_entry(
-                functools.partial(render_core_error_async, self._await_formatter), script_prefix
-            )
+            # Pass the originating API: the error-page chain comes from it.
+            renderer = functools.partial(render_core_error_async, self._await_formatter, api=self)
+            return _script_prefix.async_entry(renderer, script_prefix)
         return _script_prefix.sync_entry(functools.partial(render_core_error, self._format_error), script_prefix)
 
     def _rust_websocket_routes(self, script_prefix: str | None = None) -> list[tuple[str, int, Callable, Any]]:
@@ -3582,6 +3856,9 @@ class BoltAPI:
         if isinstance(error, _ErrorResponseFailure):
             # An inner Django middleware got no error response. Do not try again.
             raise error
+        if _formatter_chain_running.get():
+            # The error page chain failed. Never run the formatter inside itself.
+            return MiddlewareResponse.from_tuple(self._default_error_wire(error))
         try:
             if isinstance(error, HTTPException):
                 wire = self._handle_http_exception(error, request)
@@ -3607,6 +3884,9 @@ class BoltAPI:
         """
         if isinstance(error, _ErrorResponseFailure):
             raise error
+        if _formatter_chain_running.get():
+            # The error page chain failed. Never run the formatter inside itself.
+            return MiddlewareResponse.from_tuple(self._default_error_wire(error))
         try:
             if not isinstance(error, HTTPException):
                 if isinstance(error, LaneAffinityError):
@@ -4244,7 +4524,13 @@ class BoltAPI:
             ValueError: ``app`` is this API, or ``app`` already has the routes
                 of this API. Also when a handler of ``app`` takes a parameter
                 of ``path`` as an argument: a mounted route reads such a
-                parameter from ``request.params``.
+                parameter from ``request.params``. Also when ``app`` sets a
+                different error formatter, or a different
+                ``error_formatter_middleware``, than this API.
+            TypeError: the error formatter and the ``error_formatter_middleware``
+                setting that this API would have after the mount cannot work
+                together: a sync formatter cannot await the Django middleware
+                chain.
 
         Note:
             Unlike include_router(), mount() preserves the sub-app's middleware
@@ -4270,6 +4556,21 @@ class BoltAPI:
             raise ValueError(
                 "The mounted API sets a different error_formatter. Set the same error_formatter on both APIs, or on one."
             )
+        # The setting of the error-page middleware follows its formatter: the
+        # serving API takes it from the mounted one, as it takes the formatter.
+        # Compare the stacks that the settings resolve to, so two equal stacks
+        # are the same and a second mount of one child is allowed.
+        child_error_middleware = app._error_formatter_middleware_stack()
+        own_error_middleware = self._error_formatter_middleware_stack()
+        if (
+            child_error_middleware is not None
+            and own_error_middleware is not None
+            and _error_middleware_key(own_error_middleware) != _error_middleware_key(child_error_middleware)
+        ):
+            raise ValueError(
+                "The mounted API sets a different error_formatter_middleware. "
+                "Set the same value on both APIs, or on one."
+            )
 
         # The prefix of this API applies to the mounted endpoints, as to each
         # route, native route and ASGI mount of this API.
@@ -4291,6 +4592,29 @@ class BoltAPI:
         route of ``app``. The other endpoints join ``mount_path`` and their own path.
         """
         child_formatter = app._error_formatter
+        child_error_middleware = app._error_formatter_middleware_stack()
+
+        # The formatter and the setting must fit together at the end of the
+        # mount. Check before this API changes: a mount that raises leaves it
+        # as it was.
+        resulting_formatter = child_formatter if child_formatter is not None else self._given_error_formatter
+        # The setting at the end of the mount: the child's stack, else a setting
+        # that either API has. An on setting with no stack stays on, so the
+        # formatter gets a Django request as it does when that API serves alone.
+        resulting_error_middleware = (
+            child_error_middleware
+            if child_error_middleware is not None
+            else (self._error_formatter_middleware or app._error_formatter_middleware)
+        )
+        if (
+            resulting_formatter is not None
+            and resulting_error_middleware
+            and not _is_async_formatter(resulting_formatter)
+        ):
+            raise TypeError(
+                "error_formatter_middleware requires an async error formatter: "
+                "a sync formatter cannot await the Django middleware chain"
+            )
 
         # Prepare MCP definitions before mutating the parent. A mounted child
         # is removed from global discovery below, so its MCP endpoints must be
@@ -4400,9 +4724,28 @@ class BoltAPI:
         for source_lifespan in app._source_lifespans:
             if source_lifespan not in self._source_lifespans:
                 self._source_lifespans.append(source_lifespan)
-        # Last, so that a mount that raises does not change the formatter.
+        # Last, so that a mount that raises does not change the formatter or
+        # the setting. The pair was checked above, so these assignments do not
+        # raise.
+        if child_error_middleware is not None:
+            # The setting follows the formatter that the serving API adopted.
+            # It is the stack that the child's setting resolved to, so a True of
+            # the child keeps the child's own Django middleware. The stack is
+            # copied, so the two APIs do not share its lazy chain.
+            self._error_formatter_middleware = _copy_error_middleware_stack(child_error_middleware)
+        elif app._error_formatter_middleware and not self._error_formatter_middleware:
+            # The child's setting is on with no stack of its own, and this API
+            # has none either. Keep it on: the child's formatter gets a Django
+            # request, as it does when the child serves alone. No chain runs.
+            self._error_formatter_middleware = True
+            if self._given_error_formatter is not None:
+                # Compile it again: the setting defers even a formatter that never suspends.
+                self._error_formatter = self._given_error_formatter
         if child_formatter is not None:
             self._error_formatter = child_formatter
+        elif child_error_middleware is not None and self._given_error_formatter is not None:
+            # Read the kind of the formatter again with the new setting.
+            self._error_formatter = self._given_error_formatter
 
     def _served_at(self, prefixes: Sequence[str]) -> BoltAPI:
         """Return an API that serves the routes of this API under each URLconf prefix.

@@ -29,6 +29,7 @@ BoltAPI(
     include_in_schema: bool | None = None,
     lifespan: Callable | None = None,
     error_formatter: Callable | None = None,
+    error_formatter_middleware: bool | DjangoMiddlewareStack = False,
 )
 ```
 
@@ -48,12 +49,14 @@ Make an API. `runbolt` finds a `BoltAPI` that you assign at the top level of an 
 | `validate_response` | `bool` | `True` | The default of `validate_response` for each route of the API. |
 | `include_in_schema` | `bool \| None` | `None` | The default OpenAPI visibility of each route of the API. A route, view or viewset value wins. `None` takes the value of the API that mounts this API, or `True`. |
 | `lifespan` | `Callable \| None` | `None` | A function that takes the `BoltAPI` and returns an async context manager. Code before its `yield` runs at startup. Code after it runs at shutdown. See [Lifespan](../topics/lifespan.md). |
-| `error_formatter` | `Callable \| None` | `None` | A sync function `(error: BoltError, request) -> Response` that formats each error response of the framework. `None` keeps the `{"detail": ...}` body. See [Error formatters](exceptions.md#error-formatters). |
+| `error_formatter` | `Callable \| None` | `None` | A sync or async function `(error: BoltError, request) -> Response` that formats each error response of the framework. `None` keeps the `{"detail": ...}` body. See [Error formatters](exceptions.md#error-formatters). |
+| `error_formatter_middleware` | `bool \| DjangoMiddlewareStack` | `False` | Run Django middleware once for an async error formatter, when no middleware chain has run for the error; the formatter then gets a Django `HttpRequest`. `True` uses the Django middleware of the API, combined into one stack in its order; a stack uses that stack. A sync formatter raises `TypeError`. See [Run Django middleware for the error page](../topics/error-handling.md#run-django-middleware-for-the-error-page). |
 
 **Errors**
 
 - `ValueError`: `trailing_slash` is not `"strip"`, `"append"` or `"keep"`, or the `logger_name` of `logging_config` is empty or is not a `str`.
-- `TypeError`: `error_formatter` is not callable, or is an async function.
+- `ValueError`: `error_formatter_middleware` is `True` and a `DjangoMiddleware` with init arguments is one of several Django middleware entries. Pass a `DjangoMiddlewareStack` as the setting instead.
+- `TypeError`: `error_formatter` is not callable, `error_formatter_middleware` is not a `bool` or a `DjangoMiddlewareStack`, or it is set with a sync formatter.
 
 **Attributes**
 
@@ -287,6 +290,7 @@ The lifespan of `app` runs with this API. It starts after the lifespan of this A
 - `ValueError`: `app` is this API, or `app` already has the routes of this API.
 - `ValueError`: a handler or a dependency of `app` takes a parameter of `path` as an argument with no marker. Read it from `request.params` or with `Path()`.
 - `ValueError`: `app` has a different `error_formatter`.
+- `ValueError`: `app` resolves a different `error_formatter_middleware` stack.
 
 ### api.mount_asgi()
 

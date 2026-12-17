@@ -16,10 +16,11 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from asgiref.sync import SyncToAsync, ThreadSensitiveContext
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-from django_bolt import BoltAPI
+from django_bolt import BoltAPI, concurrency
 from django_bolt.auth import APIKeyAuthentication, IsAuthenticated
 from django_bolt.concurrency import check_pool_environment, run_in_orm_executor, run_orm_blocking, sync_to_thread
 from django_bolt.middleware import DjangoMiddleware, DjangoMiddlewareStack
@@ -173,6 +174,28 @@ def test_a_sync_read_in_a_loop_callback_runs():
         return await done
 
     assert asyncio.run(main()) == 1
+
+
+def test_a_sync_read_on_a_lane_with_a_loop_stays_on_the_lane_thread():
+    """A lane that a temporary loop runs on keeps its own thread for a sync read.
+
+    ``asyncio.run()`` inside a lane gives the lane thread a loop, and the
+    thread-sensitive context is still the lane's. The lane is the only thread
+    that can run the read: a hop to its executor would wait on itself.
+    """
+    context = ThreadSensitiveContext()
+    was_lane = concurrency._thread_state.is_lane
+    concurrency._thread_state.is_lane = True
+    token = SyncToAsync.thread_sensitive_context.set(context)
+    try:
+
+        async def main():
+            return run_orm_blocking(threading.get_ident)
+
+        assert asyncio.run(main()) == threading.get_ident()
+    finally:
+        SyncToAsync.thread_sensitive_context.reset(token)
+        concurrency._thread_state.is_lane = was_lane
 
 
 def _slow_thread_name() -> str:

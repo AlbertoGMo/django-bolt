@@ -30,6 +30,8 @@ from django_bolt._script_prefix import configure as configure_script_prefix
 from django_bolt._urlconf import served_apis
 from django_bolt.api import (
     BoltAPI,
+    _copy_error_middleware_stack,
+    _error_middleware_key,
     _routes_and_native_routes,
     _validate_asgi_mount_conflicts,
     _validate_mcp_mount_conflicts,
@@ -1608,6 +1610,25 @@ class Command(BaseCommand):
             raise CommandError(
                 "The APIs set different error_formatter values. Set the same error_formatter on each API, or on one."
             )
+        # The error-page middleware follows the formatter: the server has one
+        # stack too. Resolve each setting, so True means the Django middleware
+        # of that API, and compare the stacks.
+        error_stacks = [stack for _, api in apis if (stack := api._error_formatter_middleware_stack()) is not None]
+        if error_stacks:
+            first_stack = error_stacks[0]
+            if any(_error_middleware_key(stack) != _error_middleware_key(first_stack) for stack in error_stacks[1:]):
+                raise CommandError(
+                    "The APIs set different error_formatter_middleware stacks. "
+                    "Set the same value on each API, or on one."
+                )
+            # Set the stack before the formatter: a never-suspending async
+            # formatter is deferred to the chain when the setting is on.
+            merged._error_formatter_middleware = _copy_error_middleware_stack(first_stack)
+        elif any(api._error_formatter_middleware for _, api in apis):
+            # The setting is on, but no API has a Django middleware stack.
+            # Keep it on: the formatter still gets a Django request, as it
+            # does when that API serves alone. No chain runs for it.
+            merged._error_formatter_middleware = True
         merged._error_formatter = formatters[0] if formatters else None
 
         # A request that matches no route belongs to no API. It gets the route

@@ -8,6 +8,7 @@ middleware, as the response of the handler. A 429 stays in Rust.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 
@@ -189,6 +190,58 @@ def test_the_middleware_of_the_api_gets_each_answer_of_rust(layout, kind):
         headers = dict(with_middleware.headers)
         del headers[header]
         assert headers == dict(without_middleware.headers)
+
+
+def test_a_405_of_a_path_with_a_route_uses_the_formatter_of_the_child_api():
+    """A mounted child's formatter formats the 405, inside the serving middleware."""
+    seen = []
+
+    def formatter(error, request):
+        seen.append(error.status)
+        return JSON({"detail": error.detail}, status_code=error.status)
+
+    child = BoltAPI(error_formatter=formatter)
+    parent = BoltAPI(middleware=[DjangoMiddlewareStack([RequestIdMiddleware])])
+
+    @child.get("/thing")
+    def thing():
+        return {}
+
+    parent.mount("/v2", child)
+
+    with TestClient(parent) as client:
+        response = client.post("/v2/thing")
+
+    assert response.status_code == 405
+    assert seen == [405]
+    # The process_response of the serving middleware ran around the formatter.
+    assert response.headers["x-request-id"] == "rid"
+
+
+def test_a_deferred_405_formatter_of_a_mounted_child():
+    """A suspending formatter of a mounted child formats the 405 too."""
+    seen = []
+
+    async def formatter(error, request):
+        await asyncio.sleep(0)
+        seen.append(error.status)
+        return JSON({"detail": error.detail}, status_code=error.status)
+
+    child = BoltAPI(error_formatter=formatter)
+    parent = BoltAPI(middleware=[DjangoMiddlewareStack([RequestIdMiddleware])])
+
+    @child.get("/thing")
+    def thing():
+        return {}
+
+    parent.mount("/v2", child)
+
+    with TestClient(parent) as client:
+        response = client.post("/v2/thing")
+
+    assert response.status_code == 405
+    assert seen == [405]
+    assert response.headers["x-request-id"] == "rid"
 
 
 def test_the_answer_of_a_path_with_no_route_runs_no_process_view():
