@@ -1511,6 +1511,40 @@ def test_a_formatter_that_suspends_behind_sync_django_middleware(formatter, layo
         assert answer.headers["x-tenant"] == "acme"
         if formatter is _orm_record:
             assert answer.headers["x-articles"] == "1"
+
+
+def test_a_request_phase_failure_on_a_lane_renders_a_fresh_chain(settings):
+    """The lane defers the error page to its loop, as a plain sync dispatch does."""
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    _RaisesOnceInRequest.calls = 0
+    seen = []
+
+    async def formatter(error, request):
+        await asyncio.sleep(0)
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware, _RaisesOnceInRequest])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    @api.get("/sync")
+    def sync_route():
+        return {}
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/sync")
+
+    assert response.status_code == 500
+    assert response.json() == {"custom": True}
+    # The failing hook ran in the request chain and again in the fresh chain.
+    assert _RaisesOnceInRequest.calls == 2
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 def test_a_request_phase_failure_in_separate_wrappers_runs_no_second_chain(settings):
     """The chain of wrappers answers the error inside itself, so its hooks run once."""
     settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
@@ -1873,6 +1907,41 @@ _order: list[str] = []
 class _SecondRecorder(MiddlewareMixin):
     def process_request(self, request):
         _order.append("second")
+
+
+def test_merge_keeps_the_error_page_middleware_of_an_api(settings):
+    """The merged API runs the error-page middleware that an API sets."""
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    _RaisesOnceInRequest.calls = 0
+    seen = []
+
+    async def formatter(error, request):
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    first = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware, _RaisesOnceInRequest])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    @first.get("/a")
+    async def a():
+        return {}
+
+    merged = Command().merge_apis([("a.api", first), ("b.api", _api_with_route("/b"))])
+
+    with TestClient(merged, raise_server_exceptions=False) as client:
+        response = client.get("/nowhere")
+
+    assert response.status_code == 500
+    assert response.json() == {"custom": True}
+    # The error page ran a fresh chain: the formatter got a Django request
+    # with the session that SessionMiddleware sets.
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 def test_merge_rejects_two_different_error_page_middleware_stacks():
     first = BoltAPI(error_formatter_middleware=DjangoMiddlewareStack([SessionMiddleware]))
     second = BoltAPI(error_formatter_middleware=DjangoMiddlewareStack([CsrfViewMiddleware]))
@@ -2043,6 +2112,58 @@ def test_without_the_setting_an_async_formatter_gets_the_bolt_request():
 
     assert response.status_code == 404
     assert not isinstance(seen[0], HttpRequest)
+
+
+def test_an_async_formatter_with_middleware_gets_the_session_of_the_chain(settings):
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    seen = []
+
+    async def formatter(error, request):
+        seen.append(request)
+        return JSON({"detail": "custom", "session": dict(request.session)}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    @api.get("/x")
+    async def x(request):
+        request.session["who"] = "alice"
+        raise ValueError("boom")
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/x")
+
+    assert response.status_code == 500
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session["who"] == "alice"
+
+
+def test_a_rust_404_gives_an_async_formatter_the_session_of_the_chain(settings):
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    seen = []
+
+    async def formatter(error, request):
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    with TestClient(api) as client:
+        response = client.get("/nope")
+
+    assert response.status_code == 404
+    assert response.json() == {"custom": True}
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 def test_a_middleware_short_circuit_replaces_a_rust_404():
     calls = []
 
@@ -2089,6 +2210,32 @@ def test_a_failing_rust_404_formatter_does_not_recurse():
     # Rust instead of running the formatter again.
     assert calls == ["BoltError"]
     assert response.status_code == 404
+
+
+def test_a_suspending_404_formatter_gets_the_session_of_the_chain(settings):
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    seen = []
+
+    async def formatter(error, request):
+        await asyncio.sleep(0)
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    with TestClient(api) as client:
+        response = client.get("/nope")
+
+    assert response.status_code == 404
+    assert response.json() == {"custom": True}
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 class _RaisesInResponse(MiddlewareMixin):
     def process_response(self, request, response):
         raise RuntimeError("response hook failed")
@@ -2101,6 +2248,37 @@ class _RaisesOnceInRequest(MiddlewareMixin):
         _RaisesOnceInRequest.calls += 1
         if _RaisesOnceInRequest.calls == 1:
             raise RuntimeError("request hook failed")
+
+
+def test_a_response_phase_failure_renders_from_the_synced_state(settings):
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    seen = []
+
+    async def formatter(error, request):
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[DjangoMiddlewareStack([SessionMiddleware, _RaisesInResponse])],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    @api.get("/x")
+    async def x(request):
+        return {"ok": True}
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/x")
+
+    # The chain that raised is gone, so no second chain runs: the page is made
+    # from the state that the request phase synced, which has the session.
+    assert response.status_code == 500
+    assert response.json() == {"custom": True}
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 def test_a_request_phase_failure_still_renders_the_custom_page():
     _RaisesOnceInRequest.calls = 0
     seen = []
@@ -2129,6 +2307,28 @@ def test_a_request_phase_failure_still_renders_the_custom_page():
     assert response.json() == {"custom": True}
     assert isinstance(seen[0], HttpRequest)
     assert seen[0].session is not None
+
+
+def test_a_rust_404_gets_the_session_of_the_loaded_django_middleware(settings):
+    settings.MIDDLEWARE = ["django.contrib.sessions.middleware.SessionMiddleware"]
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    seen = []
+
+    async def formatter(error, request):
+        seen.append(request)
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(django_middleware=True, error_formatter=formatter, error_formatter_middleware=True)
+
+    with TestClient(api) as client:
+        response = client.get("/nope")
+
+    assert response.status_code == 404
+    assert response.json() == {"custom": True}
+    assert isinstance(seen[0], HttpRequest)
+    assert seen[0].session is not None
+
+
 def test_a_dedicated_error_stack_runs_for_a_rust_404(settings):
     settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
     seen = []
@@ -2428,6 +2628,63 @@ def test_an_empty_error_page_stack_formats_one_time():
     assert response.status_code == 404
     assert response.json() == {"custom": True}
     assert calls == [1]
+
+
+def test_the_django_middleware_of_the_api_runs_as_one_stack(settings):
+    """True combines several stacks into one chain, in their order."""
+    settings.SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"
+    _RaisesOnceInRequest.calls = 0
+    _order.clear()
+
+    async def formatter(error, request):
+        _order.append("formatter")
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[
+            DjangoMiddlewareStack([SessionMiddleware, _RaisesOnceInRequest]),
+            DjangoMiddlewareStack([_SecondRecorder]),
+        ],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/nope")
+
+    assert response.status_code == 500
+    assert response.json() == {"custom": True}
+    # The first chain stopped at the raising hook. The error chain ran the
+    # second stack after the first one.
+    assert _order == ["second", "formatter"]
+
+
+def test_mixed_django_wrappers_run_as_one_stack():
+    """A plain DjangoMiddleware joins a stack of the error page."""
+    _RaisesOnceInRequest.calls = 0
+    _order.clear()
+
+    async def formatter(error, request):
+        _order.append("formatter")
+        return JSON({"custom": True}, status_code=error.status)
+
+    api = BoltAPI(
+        middleware=[
+            DjangoMiddleware(_RaisesOnceInRequest),
+            DjangoMiddlewareStack([_SecondRecorder]),
+        ],
+        error_formatter=formatter,
+        error_formatter_middleware=True,
+    )
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/nope")
+
+    assert response.status_code == 500
+    assert response.json() == {"custom": True}
+    assert _order == ["second", "formatter"]
+
+
 def test_error_formatter_middleware_true_rejects_a_wrapper_with_init_arguments():
     """A configured wrapper cannot join the combined stack, so this fails early."""
 
@@ -2564,6 +2821,27 @@ def test_a_redirect_sets_one_location_header():
     assert response.status_code == 307
     locations = [value for name, value in response.headers.multi_items() if name.lower() == "location"]
     assert locations == ["/other"]
+
+
+def test_a_state_key_that_names_a_read_only_request_attribute_keeps_the_error_page():
+    """A state key such as scheme cannot be set on the Django request, and must not lose the others."""
+
+    async def formatter(error, request):
+        return JSON({"tenant": getattr(request, "tenant", None)}, status_code=error.status)
+
+    api = BoltAPI(error_formatter=formatter, error_formatter_middleware=True)
+
+    @api.get("/x")
+    async def x(request):
+        request.state["tenant"] = "acme"
+        request.state["scheme"] = "https"
+        raise ValueError("boom")
+
+    with TestClient(api, raise_server_exceptions=False) as client:
+        response = client.get("/x")
+
+    assert response.status_code == 500
+    assert response.json() == {"tenant": "acme"}
 
 
 class _CallsTheView:

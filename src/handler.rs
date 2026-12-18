@@ -1937,10 +1937,19 @@ async fn route_request(
             Ok(DispatchOutcome::Ready(response))
         } else if can_lane_dispatch {
             // LANE PATH: one lane thread runs the complete sync request (bolt_core::lane).
-            let fut = bolt_core::lane::dispatch(
-                route.dispatch_sync.clone_ref(py),
-                request_obj.into_any(),
-            );
+            // The lane can return a callable that needs this loop, as a sync
+            // dispatch can, for example a deferred error response. Keep the
+            // request for that call.
+            let dispatch = route.dispatch_sync.clone_ref(py);
+            let deferred_request = request_obj.clone_ref(py);
+            let fut = async move {
+                let result = bolt_core::lane::dispatch(dispatch, request_obj.into_any()).await?;
+                let needs_loop = Python::attach(|py| result.bind(py).is_callable());
+                if needs_loop {
+                    return bolt_loop::dispatch(result, deferred_request.into_any()).await;
+                }
+                Ok(result)
+            };
             Ok(DispatchOutcome::Pending(Box::pin(fut)))
         } else {
             // ASYNC PATH: submit to this worker thread's WorkerLoop, whose

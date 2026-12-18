@@ -30,7 +30,11 @@ import msgspec
 from .. import async_orm
 from .._core import RequestLane, populate_response_cookies
 from .._template_response import DJANGO_HOOKS, HOOK_ERROR_ATTR, render_template_response
-from .._view_context import _formatter_inside_chain, mark_request_synced
+from .._view_context import (
+    _formatter_django_request,
+    _formatter_inside_chain,
+    mark_request_synced,
+)
 from ..concurrency import drive_on_lane, in_lane_mode, run_orm_blocking
 from ..exceptions import HTTPException, ValidationException
 from ..middleware_response import (
@@ -756,6 +760,7 @@ def _answer_exception_sync(request: Request, exception: Exception) -> HttpRespon
     response of the API here, at the innermost point of the chain. Thus
     ``process_response`` of each middleware gets it.
     """
+    live_request = live_django_request()
     if not isinstance(exception, _RESPONSE_EXCEPTIONS) and not hasattr(exception, HOOK_ERROR_ATTR):
         layer = DJANGO_HOOKS.get()
         while layer is not None:
@@ -765,14 +770,17 @@ def _answer_exception_sync(request: Request, exception: Exception) -> HttpRespon
                 if response is not None:
                     return _render_view_response(response)
     token = _formatter_inside_chain.set(True)
+    request_token = _formatter_django_request.set(live_request)
     try:
         return _to_django_response(_error_response(request, exception))
     finally:
+        _formatter_django_request.reset(request_token)
         _formatter_inside_chain.reset(token)
 
 
 async def _answer_exception(request: Request, exception: Exception) -> HttpResponse:
     """The form of ``_answer_exception_sync`` for the event loop."""
+    live_request = live_django_request()
     if not isinstance(exception, _RESPONSE_EXCEPTIONS) and not hasattr(exception, HOOK_ERROR_ATTR):
         inline = in_lane_mode()
         layer = DJANGO_HOOKS.get()
@@ -792,11 +800,13 @@ async def _answer_exception(request: Request, exception: Exception) -> HttpRespo
         raise exception
     on_loop = meta["_chain_error_response_on_loop"]
     token = _formatter_inside_chain.set(True)
+    request_token = _formatter_django_request.set(live_request)
     try:
         if on_loop is None or in_lane_mode():
             return _to_django_response(_error_response(request, exception))
         return _to_django_response(await on_loop(exception, request))
     finally:
+        _formatter_django_request.reset(request_token)
         _formatter_inside_chain.reset(token)
 
 

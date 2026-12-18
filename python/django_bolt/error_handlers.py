@@ -910,6 +910,8 @@ def render_core_error(
     request: Any,
     exception: BaseException | None,
     reason: str | None,
+    *,
+    api: Any | None = None,
 ) -> ErrorFormatResult:
     """Format an error response of the Rust core. Rust calls this only on an error.
 
@@ -917,10 +919,15 @@ def render_core_error(
     not get it. The result is None when the formatter fails, or for an
     HTTPException with a typed body or a status below 400. Then Rust sends its
     default response.
+
+    ``api`` is the originating ``BoltAPI``: the formatter chain and the
+    request that the formatter gets come from it.
     """
     error = _core_error(status, kind, detail, errors_json, extra_json, headers, exception)
     if error is None:
         return None
+    if api is not None:
+        request = api._formatter_request(request)
     return _log_core_error(render_error(formatter, error, request), error, reason)
 
 
@@ -929,19 +936,22 @@ async def render_core_error_async(
     arguments: tuple[Any, ...],
     *,
     api: Any | None = None,
+    live_request: Any | None = None,
 ) -> ErrorFormatResult:
     """The form of ``render_core_error`` for an async formatter that can suspend.
 
     ``arguments`` holds the arguments of ``render_core_error`` after the
     formatter. Rust starts this as a task of the worker loop.
 
-    ``api`` is the originating ``BoltAPI``: the error-page chain comes from it.
+    ``live_request`` is the Django request of a middleware chain that is live at
+    this call, from ``_format_rust_answer``. The formatter then runs inside that
+    chain, and no second chain starts.
     """
     status, kind, detail, errors_json, extra_json, headers, request, exception, reason = arguments
     error = _core_error(status, kind, detail, errors_json, extra_json, headers, exception)
     if error is None:
         return None
-    if api is not None and api._error_formatter_middleware and not request_is_synced(request):
+    if api is not None and api._error_formatter_middleware and live_request is None and not request_is_synced(request):
 
         async def render(django_request: Any) -> ErrorFormatResult:
             return await _call_formatter_async(formatter, error, django_request)
@@ -967,5 +977,5 @@ async def render_core_error_async(
                 chained._raw_cookies or None,
             )
     if api is not None:
-        request = api._formatter_request(request)
+        request = api._formatter_request(request, live_request=live_request)
     return _log_core_error(await render_error_async(formatter, error, request), error, reason)

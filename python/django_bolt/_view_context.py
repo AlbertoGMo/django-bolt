@@ -12,8 +12,13 @@ _SYNCED_STATE_KEY = "_bolt_django_middleware_synced"
 
 # True while an error formatter is called at the innermost point of a live
 # Django middleware chain, whose response phase will still process the result.
-# It keeps the error page from starting a second chain.
 _formatter_inside_chain: contextvars.ContextVar[bool] = contextvars.ContextVar("_formatter_inside_chain", default=False)
+
+# The Django request of that live chain, so the formatter renders with the
+# request that the middleware actually populated (session, user, messages).
+_formatter_django_request: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_formatter_django_request", default=None
+)
 
 # True while an error formatter runs as the view of a Django middleware chain.
 # A failure of that chain must resolve to the default error page, never to the

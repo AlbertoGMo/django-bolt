@@ -43,6 +43,7 @@ from ._view_context import (
     _current_action,
     _current_request,
     _formatter_chain_running,
+    _formatter_django_request,
     _formatter_inside_chain,
     request_is_synced,
 )
@@ -3536,21 +3537,60 @@ class BoltAPI:
             # first reads the Django DEBUG setting, which an HTTPException does not use.
             if self._format_error is None:
                 return _wire_from_error_parts(*http_exception_handler(he))
-            return _wire_from_error_parts(*handle_exception_with_formatter(self._format_error, he, request))
+            return _wire_from_error_parts(
+                *handle_exception_with_formatter(self._format_error, he, self._formatter_request(request))
+            )
         except Exception as error:
             self._log_error_response_failure(request, error)
             raise
 
-    def _formatter_request(self, request: Any) -> Any:
-        """The Django request of the error formatter over a Bolt request.
+    def _live_django_request(self) -> Any:
+        """The Django request of the chain this call runs in, or None."""
+        return live_django_request()
 
-        It uses the converter of the middleware chain, so the request has the
-        paths of ``FORCE_SCRIPT_NAME`` when the server sets it. Read from the
-        module: ``use_script_name()`` rebinds it.
+    def _formatter_request(self, request: Any, live_request: Any | None = None) -> Any:
+        """The request that an async error formatter gets.
+
+        With ``error_formatter_middleware``, the formatter gets a Django
+        request. When a middleware chain already ran, its attributes are on the
+        request state, so the request is built from that state instead of
+        running the middleware again. A sync formatter keeps the Bolt request.
+
+        ``live_request`` is the Django request of a chain that is live at this
+        call, which has what the middleware set (session, user, messages). When
+        it is None, the formatter call of ``_answer_exception`` gives it.
         """
         if not self._error_formatter_middleware or not self._formatter_is_async:
             return request
-        return django_adapter._convert_request(request)
+        if live_request is None:
+            live_request = _formatter_django_request.get()
+        if live_request is None:
+            # A route's session guard formats an error at the innermost point of
+            # a chain, outside the call of _answer_exception.
+            live_request = live_django_request()
+        if live_request is not None:
+            return live_request
+        # The chain's converter, which has the paths of FORCE_SCRIPT_NAME when
+        # the server sets it. Read from the module: use_script_name() rebinds it.
+        django_request = django_adapter._convert_request(request)
+        # Give back what _sync_request_attributes copied onto the state, so the
+        # formatter sees the same request attributes as the middleware had.
+        state = request.state
+        for name in ("session", "_messages", "auser"):
+            value = state.get(name)
+            if value is not None:
+                setattr(django_request, name, value)
+        for name, value in state.items():
+            if not isinstance(name, str) or name.startswith("_") or name in ("session", "auser", "user"):
+                continue
+            # Some attributes of HttpRequest are read-only (for example scheme).
+            # A state key that names one must not break the page.
+            with contextlib.suppress(AttributeError):
+                setattr(django_request, name, value)
+        user = getattr(request, "user", None)
+        if user is not None:
+            django_request.user = user
+        return django_request
 
     def _django_middleware_classes(self) -> list[type] | None:
         """The Django middleware classes of this API, in order.
@@ -3741,10 +3781,16 @@ class BoltAPI:
         Rust does not wait for an async formatter that can suspend before the
         dispatch. Thus the innermost layer of the middleware chain calls this.
         """
+        # This call is the innermost point of the chain, so this request is the
+        # one the middleware populated. It is passed explicitly: in lane mode
+        # the formatter runs on a worker loop, where a context variable of this
+        # context need not be visible.
+        live_request = self._live_django_request()
         if in_lane_mode():
-            parts = run_on_worker_loop(render_core_error_async, self._await_formatter, arguments)
+            renderer = functools.partial(render_core_error_async, api=self, live_request=live_request)
+            parts = run_on_worker_loop(renderer, self._await_formatter, arguments)
         else:
-            parts = await render_core_error_async(self._await_formatter, arguments)
+            parts = await render_core_error_async(self._await_formatter, arguments, api=self, live_request=live_request)
         return wire if parts is None else _wire_from_error_parts(*parts)
 
     def _log_error_response_failure(self, request: Any, error: Exception) -> None:
@@ -3766,11 +3812,13 @@ class BoltAPI:
         """
         if self._format_error is None:
             return None
+        # Pass the originating API: the error formatter chain and the
+        # formatter request come from it.
         if self._await_formatter is not None:
-            # Pass the originating API: the error-page chain comes from it.
             renderer = functools.partial(render_core_error_async, self._await_formatter, api=self)
             return _script_prefix.async_entry(renderer, script_prefix)
-        return _script_prefix.sync_entry(functools.partial(render_core_error, self._format_error), script_prefix)
+        renderer = functools.partial(render_core_error, self._format_error, api=self)
+        return _script_prefix.sync_entry(renderer, script_prefix)
 
     def _rust_websocket_routes(self, script_prefix: str | None = None) -> list[tuple[str, int, Callable, Any]]:
         """Return the WebSocket routes in the form of ``_core.register_websocket_routes``.
@@ -3829,7 +3877,9 @@ class BoltAPI:
             # Without a formatter, the handler reads the Django DEBUG setting.
             if self._format_error is None:
                 return _wire_from_error_parts(*handle_exception(e))
-            return _wire_from_error_parts(*handle_exception_with_formatter(self._format_error, e, request))
+            return _wire_from_error_parts(
+                *handle_exception_with_formatter(self._format_error, e, self._formatter_request(request))
+            )
         except Exception as error:
             self._log_error_response_failure(request, error)
             raise
@@ -4284,6 +4334,7 @@ class BoltAPI:
             # 1. Direct metadata access using handler_id (int key is faster than callable key)
             # Integer hashing is O(1) with minimal overhead vs callable hashing
             meta = self._handler_meta[handler_id]
+            middleware_api = meta["_middleware_api"]
 
             # 2. Lazy user loading (Django pattern)
             # User is only loaded from DB when request.user is actually accessed
@@ -4308,16 +4359,17 @@ class BoltAPI:
             # 3. Middleware runs for the global Python middleware of the API that
             # registered the route, and for its router and route Python middleware.
             # A merged API keeps the middleware chain of that API (Litestar-style).
-            middleware_api = meta["_middleware_api"]
             if middleware_api is not None:
                 return await self._dispatch_with_middleware(handler, request, middleware_api, meta)
             # Fast path: no middleware, execute pre-compiled handler executor directly.
             return await meta["_handler_executor"](handler, request)
 
         except HTTPException as he:
-            # An async formatter that can suspend is awaited here. On a lane,
-            # no event loop runs, and the sync call of the formatter waits.
-            if self._await_formatter is not None and not in_lane_mode():
+            # An async formatter that can suspend is awaited here, or on the
+            # worker loop after a lane returns.
+            if self._await_formatter is not None:
+                if in_lane_mode():
+                    return self._defer_error_response(he, request, meta)
                 return await self._error_response_on_loop(he, request)
             return self._handle_http_exception(he, request)
         except _ErrorResponseFailure as failure:
@@ -4328,8 +4380,13 @@ class BoltAPI:
             # A handler that ran the ORM inline on this thread may have left
             # a dead connection behind; drop it so the next request reconnects.
             _drop_broken_connections_after_error()
-            if self._await_formatter is not None and not in_lane_mode():
+            if self._await_formatter is not None:
                 self._record_server_exception(e, request)
+                if in_lane_mode():
+                    # The lane cannot await the error-page chain. Rust runs the
+                    # returned call on the worker loop, as for a sync dispatch,
+                    # so the formatter gets a fresh chain and its Django state.
+                    return self._defer_error_response(e, request, meta)
                 return await self._error_response_on_loop(e, request)
             return self._handle_generic_exception(e, request=request)
         finally:
